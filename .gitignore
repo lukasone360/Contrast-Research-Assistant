@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.*
+
+# macOS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Local ConTraSt snapshots (re-creatable via `python3 -m contrast_assistant sync`)
+data/snapshots/
+data/latest.json
+
+# Generated video explainer media (~245 MB)
+video_explainer/media/
+video_explainer/output/
+video_explainer/narration/

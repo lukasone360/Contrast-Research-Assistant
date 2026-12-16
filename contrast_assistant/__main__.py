@@ -1,0 +1,97 @@
+"""CLI for syncing ConTraSt snapshots and running deterministic queries."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .query import ContrastDB, ValidationError
+from .sync import sync_snapshot
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="contrast_assistant", description="ConTraSt snapshot sync & query CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_sync = sub.add_parser("sync", help="Fetch live public ConTraSt API endpoints and rebuild SQLite DB")
+    p_sync.add_argument("--date", default=None, help="Override snapshot date folder (YYYY-MM-DD)")
+
+    sub.add_parser("info", help="Show latest snapshot metadata")
+
+    p_find = sub.add_parser("find", help="Search experiments")
+    p_find.add_argument("--reporting", dest="is_reporting")
+    p_find.add_argument("--include-both", action="store_true", dest="include_both_in_reporting")
+    p_find.add_argument("--consciousness", dest="type_of_consciousness")
+    p_find.add_argument("--theory-driven", dest="theory_driven")
+    p_find.add_argument("--theory", dest="theory_interpretation")
+    p_find.add_argument("--relation", dest="interpretation_relation")
+    p_find.add_argument("--technique")
+    p_find.add_argument("--paradigm")
+    p_find.add_argument("--paradigm-family", dest="paradigm_family")
+    p_find.add_argument("--atlas-tag", dest="atlas_tag")
+    p_find.add_argument("--atlas-scope", default="ncc_only", dest="atlas_scope")
+    p_find.add_argument("--text", dest="text_query")
+    p_find.add_argument("--year-min", type=int, dest="year_min")
+    p_find.add_argument("--year-max", type=int, dest="year_max")
+    p_find.add_argument("--limit", type=int, default=10)
+
+    p_break = sub.add_parser("breakdown", help="Group experiments by an axis")
+    p_break.add_argument("group_by")
+    p_break.add_argument("--reporting", dest="is_reporting")
+    p_break.add_argument("--technique")
+    p_break.add_argument("--atlas-tag", dest="atlas_tag")
+    p_break.add_argument("--atlas-scope", default="ncc_only", dest="atlas_scope")
+
+    p_exp = sub.add_parser("experiment", help="Get full details for one experiment ID")
+    p_exp.add_argument("experiment_id", type=int)
+
+    p_study = sub.add_parser("study", help="Get study details and all its experiments by DOI")
+    p_study.add_argument("doi")
+
+    p_vocab = sub.add_parser("vocab", help="List controlled vocabulary values")
+    p_vocab.add_argument("category")
+    p_vocab.add_argument("--search", default=None)
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "sync":
+        result = sync_snapshot(snapshot_date=args.date)
+        print(json.dumps(result, indent=2))
+        return 0
+
+    try:
+        with ContrastDB() as db:
+            if args.cmd == "info":
+                out = db.get_snapshot_info()
+            elif args.cmd == "find":
+                kwargs = {
+                    k: v
+                    for k, v in vars(args).items()
+                    if k not in ("cmd",) and v is not None
+                }
+                out = db.find_experiments(**kwargs)
+            elif args.cmd == "breakdown":
+                kwargs = {
+                    k: v
+                    for k, v in vars(args).items()
+                    if k not in ("cmd", "group_by") and v is not None
+                }
+                out = db.summarize_breakdown(args.group_by, **kwargs)
+            elif args.cmd == "experiment":
+                out = db.get_experiment_details(args.experiment_id)
+            elif args.cmd == "study":
+                out = db.get_study_details(args.doi)
+            elif args.cmd == "vocab":
+                out = db.list_vocabulary(args.category, search=args.search)
+            else:
+                parser.error(f"Unknown command {args.cmd}")
+            print(json.dumps(out, indent=2))
+            return 0
+    except ValidationError as exc:
+        print(json.dumps({"error": "validation_error", "message": str(exc)}, indent=2), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
