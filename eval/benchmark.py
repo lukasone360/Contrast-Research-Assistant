@@ -659,6 +659,25 @@ BENCHMARK_CASES: list[BenchmarkCase] = [
             "identified United States as top country",
         ),
     ),
+    BenchmarkCase(
+        case_id="27_most_reported_theory_journals",
+        category="departments",
+        description="Two-step dependent query: most reported theory (GNW) -> its top journals",
+        prompts=["what is the most reported theory, and in what journals did it appear the most ?"],
+        check_tool=lambda ts: (
+            any(
+                t.arguments.get("group_by") == "journal"
+                and str(t.arguments.get("theory_interpretation", "")).upper() in ("GNW", "GWT", "GLOBAL WORKSPACE")
+                for t in _all_ok_calls(ts, "summarize_breakdown")
+            ),
+            "found GNW then queried summarize_breakdown(group_by='journal', theory_interpretation='GNW')",
+        ),
+        expected_prose_numbers=[244],
+        check_judgment=lambda ts, _: (
+            "neuroimage" in ts[0].answer.lower() and ("gnw" in ts[0].answer.lower() or "global" in ts[0].answer.lower()),
+            "identified GNW and NeuroImage as top journal",
+        ),
+    ),
 ]
 
 
@@ -775,6 +794,11 @@ def _make_mock_client(case_id: str, snap_date: str) -> MockLLMClient:
         "26_world_map_countries": [
             LLMResponse(tool_calls=[ToolCall("c1", "summarize_breakdown", {"group_by": "country"})]),
             LLMResponse(content="The United States of America leads with 158 experiments (138 papers), followed by the United Kingdom with 100 experiments (88 papers) and Germany with 99."),
+        ],
+        "27_most_reported_theory_journals": [
+            LLMResponse(tool_calls=[ToolCall("c1", "compare_groups", {"compare_by": "theory_interpretation"})]),
+            LLMResponse(tool_calls=[ToolCall("c2", "summarize_breakdown", {"group_by": "journal", "theory_interpretation": "GNW", "interpretation_relation": "pro"})]),
+            LLMResponse(content="Global Neuronal Workspace (GNW) is the most supported theory (244 experiments across 227 papers), appearing most frequently in NeuroImage (40 experiments), Journal of Neuroscience (17), and Journal of Cognitive Neuroscience (13)."),
         ],
     }
     return MockLLMClient(scripts[case_id])

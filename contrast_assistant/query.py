@@ -86,6 +86,31 @@ class ContrastDB:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
+    _JOURNAL_ALIASES: dict[str, str] = {
+        "neuroimage": "NeuroImage",
+        "j. neurosci.": "Journal of Neuroscience",
+        "the journal of neuroscience": "Journal of Neuroscience",
+        "cereb. cortex": "Cerebral Cortex",
+        "curr. biol.": "Current Biology",
+        "clin. neurophysiol.": "Clinical Neurophysiology",
+        "eur. j. neurosci.": "European Journal of Neuroscience",
+        "front. neurosci.": "Frontiers in Neuroscience",
+        "front. psychol.": "Frontiers in Psychology",
+        "front. syst. neurosci.": "Frontiers in Systems Neuroscience",
+        "hum. brain mapp.": "Human Brain Mapping",
+        "neurosci. conscious.": "Neuroscience of Consciousness",
+        "plos biology": "PLoS Biology",
+        "plos one": "PLoS ONE",
+        "behav. brain res.": "Behavioural Brain Research",
+    }
+
+    @classmethod
+    def _canonical_journal(cls, name: str | None) -> str:
+        if not name:
+            return "Unknown"
+        s = name.strip()
+        return cls._JOURNAL_ALIASES.get(s.lower(), s)
+
     def _load_meta(self) -> dict[str, Any]:
         rows = self._conn.execute("SELECT key, value FROM snapshot_meta").fetchall()
         meta: dict[str, Any] = {}
@@ -851,21 +876,42 @@ class ContrastDB:
         full_clauses = list(clauses) + extra_clauses
         full_where = f"WHERE {' AND '.join(full_clauses)}" if full_clauses else ""
 
-        rows = self._conn.execute(
-            f"""
-            SELECT {group_expr} AS bucket,
-                   COUNT(DISTINCT e.experiment_id) AS exp_cnt,
-                   COUNT(DISTINCT e.doi) AS paper_cnt
-            FROM experiments e
-            JOIN studies s ON s.doi = e.doi
-            {join_sql}
-            {full_where}
-            GROUP BY bucket
-            ORDER BY {order_sql}
-            LIMIT ?
-            """,
-            [*params, *extra_params, limit],
-        ).fetchall()
+        if group_by == "journal":
+            raw_j = self._conn.execute(
+                f"""
+                SELECT s.journal, e.experiment_id, e.doi
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {full_where}
+                """,
+                [*params, *extra_params],
+            ).fetchall()
+            j_buckets: dict[str, dict[str, set[Any]]] = {}
+            for r in raw_j:
+                cname = self._canonical_journal(r["journal"])
+                b = j_buckets.setdefault(cname, {"exps": set(), "dois": set()})
+                b["exps"].add(r["experiment_id"])
+                b["dois"].add(r["doi"])
+            rows = [
+                {"bucket": k, "exp_cnt": len(v["exps"]), "paper_cnt": len(v["dois"])}
+                for k, v in sorted(j_buckets.items(), key=lambda kv: (-len(kv[1]["exps"]), kv[0]))[:limit]
+            ]
+        else:
+            rows = self._conn.execute(
+                f"""
+                SELECT {group_expr} AS bucket,
+                       COUNT(DISTINCT e.experiment_id) AS exp_cnt,
+                       COUNT(DISTINCT e.doi) AS paper_cnt
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {join_sql}
+                {full_where}
+                GROUP BY bucket
+                ORDER BY {order_sql}
+                LIMIT ?
+                """,
+                [*params, *extra_params, limit],
+            ).fetchall()
 
         if multi_valued:
             boundary_notes.append(

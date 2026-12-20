@@ -160,8 +160,8 @@ class TestResearchAssistantLoop(unittest.TestCase):
     def test_20_case_benchmark_offline_and_faithfulness_catcher(self) -> None:
         snap = self.db.snapshot_date
         report = run_benchmark(self.db, lambda cid: _make_mock_client(cid, snap), label="mock")
-        self.assertEqual(report["total_cases"], 26)
-        self.assertEqual(report["overall_passed"], 26)
+        self.assertEqual(report["total_cases"], 27)
+        self.assertEqual(report["overall_passed"], 27)
 
         # Verify visual payload builders for all new department chart types
         disp = ToolDispatcher(self.db)

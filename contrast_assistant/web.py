@@ -1891,11 +1891,14 @@ function mountPlotlyChart(cid) {
     return;
   }
 
-  // 3. Free Queries & Parameter Distribution Bar — exact ContrastFront horizontal Plotly bar
+  // 3. Free Queries, Journals & Parameter Distribution Bar — exact ContrastFront horizontal Plotly bar
   if (c.type === "bar") {
     const items = (entry.lobeMode && c.lobe_items) ? c.lobe_items : ((entry.websiteMode && c.website_items) ? c.website_items : c.items);
     const rev = [...items].reverse();
-    const colors = rev.map((it, idx) => it.highlighted ? "#0f1117" : CONTRAST_BAR_COLORS[(rev.length - 1 - idx) % CONTRAST_BAR_COLORS.length]);
+    const isJournal = c.axis === "journal";
+    const colors = isJournal
+      ? rev.map(() => "#4F8273")
+      : rev.map((it, idx) => it.highlighted ? "#0f1117" : CONTRAST_BAR_COLORS[(rev.length - 1 - idx) % CONTRAST_BAR_COLORS.length]);
     const h = Math.max(260, rev.length * 32 + 70);
     const div = document.createElement("div");
     div.className = "plotly-box";

@@ -380,18 +380,14 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
     hero: dict[str, Any] | None = None
     chart: dict[str, Any] | None = None
 
-    # 1. Theory Support Overview (compare_groups or dual pro/challenges breakdowns)
-    comp_theory = [
-        t for t in ok_traces
-        if t.name == "compare_groups" and t.arguments.get("compare_by") == "theory_interpretation"
-    ]
-    bd_theory = [
-        t for t in ok_traces
-        if t.name == "summarize_breakdown" and t.arguments.get("group_by") == "theory_interpretation"
-    ]
-    if comp_theory or len(bd_theory) >= 2:
-        ref = comp_theory[-1] if comp_theory else bd_theory[-1]
-        chart = _build_theory_grouped_chart(db, ref.result.get("filters_applied") or {})
+    # 1. Theory Support Overview (only when the final empirical tool call is theory_interpretation)
+    last_ok = ok_traces[-1]
+    is_final_theory_overview = (
+        (last_ok.name == "compare_groups" and last_ok.arguments.get("compare_by") == "theory_interpretation")
+        or (last_ok.name == "summarize_breakdown" and last_ok.arguments.get("group_by") == "theory_interpretation")
+    )
+    if is_final_theory_overview:
+        chart = _build_theory_grouped_chart(db, last_ok.result.get("filters_applied") or {})
         top = chart["items"][0] if chart["items"] else None
         if top:
             hero = {
@@ -574,7 +570,10 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
         axis = res.get("group_by") or res.get("compare_by") or ""
         tot_exp = res.get("total_experiment_count")
         tot_papers = res.get("total_paper_count")
-        tags = _filter_tags_for_hero(res.get("filters_applied") or {})
+        applied_f = res.get("filters_applied") or {}
+        if axis == "journal" and len(buckets) < 15:
+            buckets = db.summarize_breakdown("journal", limit=15, **applied_f).get("buckets") or buckets
+        tags = _filter_tags_for_hero(applied_f)
         if buckets:
             top = buckets[0]
             pretty_top = _pretty_val(top["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else top["value"]
