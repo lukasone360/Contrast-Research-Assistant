@@ -952,6 +952,23 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+def _bind_server(host: str, port: int, handler: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, int]:
+    """Bind to `port`, automatically advancing to the next free port if busy."""
+    if port == 0:
+        server = ThreadingHTTPServer((host, 0), handler)
+        return server, server.server_address[1]
+    for candidate in range(port, port + 25):
+        try:
+            server = ThreadingHTTPServer((host, candidate), handler)
+            return server, candidate
+        except OSError as exc:
+            if exc.errno in (48, 98):  # EADDRINUSE on macOS / Linux
+                continue
+            raise
+    server = ThreadingHTTPServer((host, 0), handler)
+    return server, server.server_address[1]
+
+
 def run_web_server(
     db: ContrastDB,
     llm: LLMClient,
@@ -963,8 +980,10 @@ def run_web_server(
     eval_report_path: Path = DEFAULT_EVAL_REPORT,
 ) -> None:
     state = WebAppState(db, llm, provider=provider, eval_report_path=eval_report_path)
-    server = ThreadingHTTPServer((host, port), make_handler(state))
-    url = f"http://{host}:{port}"
+    server, actual_port = _bind_server(host, port, make_handler(state))
+    url = f"http://{host}:{actual_port}"
+    if actual_port != port:
+        print(f"Port {port} is already in use; bound to {actual_port} instead.")
     print(f"ConTraSt Research Assistant Web UI ({provider}:{llm.model}, snapshot {db.snapshot_date})")
     print(f"Serving at {url}  (Press Ctrl+C to stop)", flush=True)
     if open_browser:
