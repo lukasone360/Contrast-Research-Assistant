@@ -140,6 +140,8 @@ class ContrastDB:
 
     def list_vocabulary(self, category: str, search: str | None = None, limit: int = 100) -> dict[str, Any]:
         """Return exact allowed values for a controlled vocabulary category."""
+        if limit is None or limit <= 0:
+            limit = 100
         categories = [
             r["category"]
             for r in self._conn.execute("SELECT DISTINCT category FROM vocabulary ORDER BY category").fetchall()
@@ -472,6 +474,8 @@ class ContrastDB:
         **filters: Any,
     ) -> dict[str, Any]:
         """Search ConTraSt experiments with strict vocabulary validation and distinct paper/experiment counts."""
+        if limit is None or limit <= 0:
+            limit = 25
         clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**filters)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
@@ -684,6 +688,8 @@ class ContrastDB:
         **filters: Any,
     ) -> dict[str, Any]:
         """Group matching experiments by an axis, returning exact experiment and distinct paper counts per bucket."""
+        if limit is None or limit <= 0:
+            limit = 50
         if group_by not in self.GROUP_BY_FIELDS:
             raise ValidationError("group_by", group_by, list(self.GROUP_BY_FIELDS))
 
@@ -704,7 +710,8 @@ class ContrastDB:
         join_sql = ""
         group_expr = ""
         order_sql = "exp_cnt DESC, bucket ASC"
-        extra_where = ""
+        extra_clauses: list[str] = []
+        extra_params: list[Any] = []
         multi_valued = False
 
         if group_by == "year":
@@ -722,6 +729,12 @@ class ContrastDB:
             join_sql = "JOIN experiment_interpretations g ON g.experiment_id = e.experiment_id"
             group_expr = "g.theory_code || ' - ' || g.relation"
             multi_valued = True
+            if filters_applied.get("interpretation_relation"):
+                extra_clauses.append("g.relation = ?")
+                extra_params.append(filters_applied["interpretation_relation"])
+            if filters_applied.get("theory_interpretation"):
+                extra_clauses.append("g.theory_code = ?")
+                extra_params.append(filters_applied["theory_interpretation"])
         elif group_by == "driven_by_theory":
             join_sql = "JOIN experiment_driven_theories g ON g.experiment_id = e.experiment_id"
             group_expr = "g.theory_code"
@@ -747,9 +760,7 @@ class ContrastDB:
             group_expr = "g.sample_type"
             multi_valued = True
 
-        full_clauses = list(clauses)
-        if extra_where:
-            full_clauses.append(extra_where)
+        full_clauses = list(clauses) + extra_clauses
         full_where = f"WHERE {' AND '.join(full_clauses)}" if full_clauses else ""
 
         rows = self._conn.execute(
@@ -765,7 +776,7 @@ class ContrastDB:
             ORDER BY {order_sql}
             LIMIT ?
             """,
-            [*params, limit],
+            [*params, *extra_params, limit],
         ).fetchall()
 
         if multi_valued:

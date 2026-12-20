@@ -111,6 +111,18 @@ class TestContrastQueryEngine(unittest.TestCase):
         self.assertEqual(a["matching_experiment_ids"], b["matching_experiment_ids"])
         self.assertEqual(a["matching_experiment_ids"], c["matching_experiment_ids"])
 
+        # Breakdown filtered by interpretation_relation must not leak opposite-relation buckets
+        pro_bd = self.db.summarize_breakdown("theory_interpretation", interpretation_relation="pro", limit=4)
+        self.assertEqual(
+            {b["value"]: b["experiment_count"] for b in pro_bd["buckets"]},
+            {"GNW - pro": 244, "FOT - pro": 145, "IIT - pro": 129, "HOT - pro": 14},
+        )
+        ch_bd = self.db.summarize_breakdown("theory_interpretation", interpretation_relation="challenges", limit=4)
+        self.assertEqual(
+            {b["value"]: b["experiment_count"] for b in ch_bd["buckets"]},
+            {"GNW - challenges": 57, "FOT - challenges": 24, "HOT - challenges": 11, "IIT - challenges": 10},
+        )
+
     def test_techniques_breakdown_matches_ground_truth(self) -> None:
         tech_break = self.db.summarize_breakdown("technique")
         counts = {b["value"]: b["experiment_count"] for b in tech_break["buckets"]}

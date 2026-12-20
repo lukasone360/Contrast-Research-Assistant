@@ -6,6 +6,8 @@ import argparse
 import json
 import sys
 
+from .assistant import ResearchAssistant
+from .llm import create_client
 from .query import ContrastDB, ValidationError
 from .sync import sync_snapshot
 
@@ -53,6 +55,13 @@ def main(argv: list[str] | None = None) -> int:
     p_vocab.add_argument("category")
     p_vocab.add_argument("--search", default=None)
 
+    p_chat = sub.add_parser("chat", help="Start an interactive LLM research assistant session")
+    p_chat.add_argument("--provider", default="openai", help="openai | anthropic | gemini | openrouter | ollama")
+    p_chat.add_argument("--model", default=None, help="Override default model for the provider")
+    p_chat.add_argument("--base-url", default=None, dest="base_url", help="Override API base URL")
+    p_chat.add_argument("--show-tools", action="store_true", dest="show_tools", help="Print tool calls and counts")
+    p_chat.add_argument("--save-transcript", default=None, dest="save_transcript", help="Save JSON transcript on exit")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "sync":
@@ -84,6 +93,44 @@ def main(argv: list[str] | None = None) -> int:
                 out = db.get_study_details(args.doi)
             elif args.cmd == "vocab":
                 out = db.list_vocabulary(args.category, search=args.search)
+            elif args.cmd == "chat":
+                try:
+                    llm = create_client(args.provider, model=args.model, base_url=args.base_url)
+                except ValueError as exc:
+                    print(f"Configuration error: {exc}", file=sys.stderr)
+                    return 2
+                assistant = ResearchAssistant(db, llm)
+                print(
+                    f"ConTraSt Research Assistant ({args.provider}:{llm.model}, snapshot {db.snapshot_date}). "
+                    "Type 'quit' or 'exit' to stop, '/reset' to clear history."
+                )
+                while True:
+                    try:
+                        q = input("\nYou> ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        print()
+                        break
+                    if not q:
+                        continue
+                    if q.lower() in ("quit", "exit"):
+                        break
+                    if q.lower() == "/reset":
+                        assistant.reset()
+                        print("Conversation reset.")
+                        continue
+                    print("  (thinking...)", flush=True)
+
+                    def _print_trace(t):
+                        if args.show_tools:
+                            status = "ERROR" if t.is_error else "OK"
+                            print(f"  [tool:{t.name} {status}] args={json.dumps(t.arguments)}", flush=True)
+
+                    turn = assistant.ask(q, on_tool_call=_print_trace)
+                    print(f"\nAssistant> {turn.answer}", flush=True)
+                if args.save_transcript:
+                    assistant.save_transcript(args.save_transcript)
+                    print(f"Saved transcript to {args.save_transcript}")
+                return 0
             else:
                 parser.error(f"Unknown command {args.cmd}")
             print(json.dumps(out, indent=2))
