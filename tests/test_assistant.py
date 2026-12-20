@@ -160,8 +160,25 @@ class TestResearchAssistantLoop(unittest.TestCase):
     def test_20_case_benchmark_offline_and_faithfulness_catcher(self) -> None:
         snap = self.db.snapshot_date
         report = run_benchmark(self.db, lambda cid: _make_mock_client(cid, snap), label="mock")
-        self.assertEqual(report["total_cases"], 20)
-        self.assertEqual(report["overall_passed"], 20)
+        self.assertEqual(report["total_cases"], 26)
+        self.assertEqual(report["overall_passed"], 26)
+
+        # Verify visual payload builders for all new department chart types
+        disp = ToolDispatcher(self.db)
+        from contrast_assistant import ToolTrace
+        for tool_name, targs, expected_type in [
+            ("compare_theories_by_parameter", {"parameter": "is_reporting"}, "theory_matrix"),
+            ("get_trends_over_time", {"series_by": "theory_interpretation", "cumulative": True}, "multi_line"),
+            ("get_timings", {"group_by": "theory_interpretation", "is_ncc": True}, "interval_range"),
+            ("get_frequencies", {"group_by": "finding_type"}, "interval_range"),
+            ("summarize_breakdown", {"group_by": "country"}, "world_map"),
+            ("summarize_breakdown", {"group_by": "is_reporting", "chart_style": "pie"}, "bar"),
+        ]:
+            res, err = disp.execute(tool_name, targs)
+            self.assertFalse(err)
+            vis = build_visual_payload(self.db, [ToolTrace(tool_name, targs, res, err)])
+            self.assertIsNotNone(vis["hero"])
+            self.assertEqual(vis["chart"]["type"], expected_type)
 
         # Verify prose_faithfulness catches fabricated subgroup split from truncated preview
         bad_mock = MockLLMClient(

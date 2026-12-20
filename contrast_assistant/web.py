@@ -29,8 +29,12 @@ DEFAULT_EVAL_REPORT = ROOT_DIR / "eval" / "results" / "latest.json"
 
 _TOOL_STATUS_COPY: dict[str, str] = {
     "find_experiments": "Going over matching experiments…",
-    "summarize_breakdown": "Comparing groups across ConTraSt…",
+    "summarize_breakdown": "Summarizing parameter distributions…",
     "compare_groups": "Weighing evidence across theories…",
+    "compare_theories_by_parameter": "Comparing parameters across all four theories…",
+    "get_trends_over_time": "Tracing publication trends across years…",
+    "get_timings": "Measuring neural timing windows in milliseconds…",
+    "get_frequencies": "Analyzing neural frequency bands in Hz…",
     "get_study_details": "Inspecting the paper's experiments…",
     "get_experiment_details": "Reading experiment coding details…",
     "list_vocabulary": "Checking ConTraSt's controlled vocabulary…",
@@ -42,6 +46,14 @@ def _summarize_trace(trace: ToolTrace) -> str:
     res = trace.result
     if trace.is_error:
         return f"Retry needed ({res.get('error', 'error')})"
+    if "theories" in res and "parameter" in res:
+        return f"4 theories × {len(res.get('categories', []))} {res['parameter']} categories"
+    if "series" in res and "years" in res:
+        yr = res.get("year_range") or []
+        span = f"{yr[0]}–{yr[1]}" if len(yr) == 2 else ""
+        return f"{len(res['series'])} trend series ({span})"
+    if "groups" in res and "unit" in res:
+        return f"{len(res['groups'])} groups ({res.get('total_experiment_count', 0)} exp, {res['unit']})"
     if "experiment_count" in res and "paper_count" in res:
         return f"{res['experiment_count']} experiments · {res['paper_count']} papers"
     if "total_experiment_count" in res and "buckets" in res:
@@ -1029,10 +1041,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
 
         <div class="starter-strip">
-          <button class="starter-chip" onclick="askStarter(this)">How many content consciousness no-report experiments used faces?</button>
-          <button class="starter-chip" onclick="askStarter(this)">Compare supporting vs challenging experiments across all four theories</button>
-          <button class="starter-chip" onclick="askStarter(this)">How many fMRI experiments found the insula as an NCC?</button>
-          <button class="starter-chip" onclick="askStarter(this)">Were most GNW-supporting experiments theory-driven or post-hoc?</button>
+          <button class="starter-chip" onclick="askStarter(this)">Compare reporting designs across GNW, FOT, IIT, and HOT</button>
+          <button class="starter-chip" onclick="askStarter(this)">When do neural correlates occur in ms for GNW vs FOT?</button>
+          <button class="starter-chip" onclick="askStarter(this)">Show cumulative publication trends for the four theories over time</button>
+          <button class="starter-chip" onclick="askStarter(this)">Which countries publish the most consciousness experiments?</button>
         </div>
       </div>
 
@@ -1317,29 +1329,310 @@ function buildYearTrendSvg(items) {
   return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${bars}</svg>`;
 }
 
+const SERIES_COLORS = ["#4f46e5", "#10b981", "#f59e0b", "#f43f5e", "#0ea5e9", "#8b5cf6", "#64748b", "#ec4899"];
+
+function buildPieSvg(items) {
+  const top = items.slice(0, 8);
+  const total = top.reduce((acc, i) => acc + i.experiments, 0) || 1;
+  const cx = 110, cy = 104, r = 74, innerR = 44;
+  let angle = -Math.PI / 2;
+  const slices = top.map((it, idx) => {
+    const frac = it.experiments / total;
+    const sweep = Math.max(0.01, frac * Math.PI * 2);
+    const a0 = angle, a1 = angle + sweep;
+    angle = a1;
+    const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+    const ix1 = cx + innerR * Math.cos(a1), iy1 = cy + innerR * Math.sin(a1);
+    const ix0 = cx + innerR * Math.cos(a0), iy0 = cy + innerR * Math.sin(a0);
+    const large = sweep > Math.PI ? 1 : 0;
+    const color = it.highlighted ? "#0f1117" : SERIES_COLORS[idx % SERIES_COLORS.length];
+    const d = frac >= 0.999
+      ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} M ${cx} ${cy - innerR} A ${innerR} ${innerR} 0 1 0 ${cx - 0.01} ${cy - innerR} Z`
+      : `M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} L ${ix1.toFixed(1)} ${iy1.toFixed(1)} A ${innerR} ${innerR} 0 ${large} 0 ${ix0.toFixed(1)} ${iy0.toFixed(1)} Z`;
+    const pct = it.percentage !== undefined ? it.percentage : (frac * 100).toFixed(1);
+    return `<path class="bar-rect" d="${d}" fill="${color}" fill-opacity="0.88" stroke="#fff" stroke-width="1.5"><title>${escapeHtml(it.label)}: ${it.experiments} exp (${pct}%)</title></path>`;
+  }).join("");
+
+  const legend = top.map((it, idx) => {
+    const y = 24 + idx * 24;
+    const color = it.highlighted ? "#0f1117" : SERIES_COLORS[idx % SERIES_COLORS.length];
+    const lbl = it.label.length > 26 ? it.label.slice(0, 25) + "…" : it.label;
+    const pct = it.percentage !== undefined ? it.percentage : ((it.experiments / total) * 100).toFixed(1);
+    return `
+      <g transform="translate(224, ${y})">
+        <rect x="0" y="0" width="11" height="11" rx="3" fill="${color}"/>
+        <text x="18" y="10" font-size="12.5" font-weight="600" fill="#0f1117">${escapeHtml(lbl)}</text>
+        <text x="260" y="10" text-anchor="end" font-size="12" fill="#64748b">${it.experiments} exp · ${pct}%</text>
+      </g>`;
+  }).join("");
+
+  const svgH = Math.max(212, 36 + top.length * 24);
+  return `
+    <svg class="chart-svg" viewBox="0 0 510 ${svgH}">
+      ${slices}
+      <text x="${cx}" y="${cy - 2}" text-anchor="middle" font-size="20" font-weight="700" fill="#0f1117">${total}</text>
+      <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="11" fill="#64748b">sum</text>
+      ${legend}
+    </svg>`;
+}
+
+function buildTheoryMatrixSvg(chart, pctMode) {
+  const theories = chart.theories || [];
+  const cats = chart.categories || [];
+  const labelW = 68, barMaxW = 470, rightPad = 82;
+  const svgW = labelW + barMaxW + rightPad;
+  const maxTot = Math.max(1, ...theories.map(t => t.breakdown.reduce((a, b) => a + b.experiments, 0)));
+
+  const legendItems = cats.slice(0, 8).map((c, idx) => {
+    const col = idx % 4, row = Math.floor(idx / 4);
+    const x = labelW + col * 135, y = 4 + row * 18;
+    const shortC = c.length > 15 ? c.slice(0, 14) + "…" : c;
+    return `<g transform="translate(${x}, ${y})"><rect width="10" height="10" rx="2.5" fill="${SERIES_COLORS[idx % SERIES_COLORS.length]}"/><text x="15" y="9.5" font-size="11.5" font-weight="500" fill="#374151">${escapeHtml(shortC)}</text></g>`;
+  }).join("");
+  const topOffset = 18 + Math.ceil(Math.min(cats.length, 8) / 4) * 18;
+  const rowH = 40;
+  const svgH = topOffset + theories.length * rowH + 10;
+
+  const rows = theories.map((th, rIdx) => {
+    const y = topOffset + rIdx * rowH;
+    const sumExp = th.breakdown.reduce((a, b) => a + b.experiments, 0) || 1;
+    let x = labelW;
+    const segs = th.breakdown.map((b, cIdx) => {
+      if (!b.experiments) return "";
+      const w = pctMode
+        ? Math.max(2, (b.experiments / sumExp) * barMaxW)
+        : Math.max(2, (b.experiments / maxTot) * barMaxW);
+      const rect = `<rect class="bar-rect" x="${x.toFixed(1)}" y="${y + 4}" width="${w.toFixed(1)}" height="22" rx="4" fill="${SERIES_COLORS[cIdx % SERIES_COLORS.length]}" fill-opacity="0.88" stroke="#fff" stroke-width="1"><title>${escapeHtml(th.theory)} · ${escapeHtml(b.category)}: ${b.experiments} exp (${b.percentage}%)</title></rect>`;
+      const lbl = w >= 38
+        ? `<text x="${(x + w / 2).toFixed(1)}" y="${y + 19}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fff">${pctMode ? Math.round(b.percentage) + "%" : b.experiments}</text>`
+        : "";
+      x += w;
+      return rect + lbl;
+    }).join("");
+    return `
+      <g>
+        <text x="${labelW - 10}" y="${y + 19}" text-anchor="end" font-size="13" font-weight="700" fill="#0f1117">${escapeHtml(th.theory)}</text>
+        <rect x="${labelW}" y="${y + 4}" width="${barMaxW}" height="22" rx="5" fill="rgba(15,17,23,0.035)"/>
+        ${segs}
+        <text x="${labelW + barMaxW + 8}" y="${y + 19}" font-size="11.5" font-weight="500" fill="#64748b">${th.total_experiments} exp</text>
+      </g>`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${legendItems}${rows}</svg>`;
+}
+
+function buildMultiLineSvg(chart, cumulativeMode) {
+  const years = chart.years || [];
+  const series = chart.series || [];
+  if (!years.length || !series.length) return "";
+  const svgW = 640, svgH = 228;
+  const padL = 42, padR = 22, padT = 34, padB = 30;
+  const plotW = svgW - padL - padR, plotH = svgH - padT - padB;
+  const key = cumulativeMode ? "cumulative" : "annual";
+  const maxVal = Math.max(1, ...series.flatMap(s => s[key]));
+
+  const xAt = idx => padL + (years.length === 1 ? plotW / 2 : (idx / (years.length - 1)) * plotW);
+  const yAt = val => padT + plotH - (val / maxVal) * plotH;
+
+  const grid = [0, 0.25, 0.5, 0.75, 1].map(f => {
+    const val = Math.round(maxVal * f);
+    const y = yAt(val);
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${svgW - padR}" y2="${y.toFixed(1)}" stroke="rgba(15,17,23,0.07)" stroke-dasharray="3 3"/><text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#94a3b8">${val}</text>`;
+  }).join("");
+
+  const xLabels = years.map((yr, idx) => {
+    const show = years.length <= 10 || idx % Math.ceil(years.length / 7) === 0 || idx === years.length - 1;
+    if (!show) return "";
+    return `<text x="${xAt(idx).toFixed(1)}" y="${svgH - 8}" text-anchor="middle" font-size="10.5" fill="#64748b">${yr}</text>`;
+  }).join("");
+
+  const legend = series.map((s, idx) => {
+    const x = padL + idx * 116;
+    const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+    return `<g transform="translate(${x}, 8)"><rect width="12" height="4" y="4" rx="2" fill="${color}"/><text x="17" y="10" font-size="11.5" font-weight="600" fill="#1f2937">${escapeHtml(s.name)} (${s.total})</text></g>`;
+  }).join("");
+
+  const lines = series.map((s, idx) => {
+    const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+    const vals = s[key];
+    const pts = vals.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+    const dots = vals.map((v, i) =>
+      `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="3.2" fill="${color}" stroke="#fff" stroke-width="1.2"><title>${escapeHtml(s.name)} (${years[i]}): ${v} ${cumulativeMode ? "cumulative" : ""} exp</title></circle>`
+    ).join("");
+    return `<polyline fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/>${dots}`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${legend}${grid}${xLabels}${lines}</svg>`;
+}
+
+function buildIntervalRangeSvg(chart) {
+  const groups = chart.groups || [];
+  if (!groups.length) return "";
+  const unit = chart.unit || "ms";
+  const labelW = 148, plotW = 390, rightPad = 112;
+  const svgW = labelW + plotW + rightPad;
+  const rowH = 34;
+  const padT = 26, padB = 26;
+  const svgH = padT + groups.length * rowH + padB;
+
+  const rawMin = Math.min(0, ...groups.map(g => g.min));
+  const loBound = unit === "ms" ? Math.max(-100, Math.floor(rawMin / 50) * 50) : 0;
+  const hiBound = Math.max(...groups.map(g => g.max), unit === "ms" ? 600 : 100);
+  const span = Math.max(1, hiBound - loBound);
+  const xAt = v => labelW + Math.max(0, Math.min(1, (v - loBound) / span)) * plotW;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => {
+    const v = Math.round(loBound + f * span);
+    const x = xAt(v);
+    return `<line x1="${x.toFixed(1)}" y1="${padT - 6}" x2="${x.toFixed(1)}" y2="${svgH - padB}" stroke="rgba(15,17,23,0.07)" stroke-dasharray="3 3"/><text x="${x.toFixed(1)}" y="${svgH - 8}" text-anchor="middle" font-size="10.5" fill="#64748b">${v} ${unit}</text>`;
+  }).join("");
+
+  const rows = groups.map((g, idx) => {
+    const y = padT + idx * rowH;
+    const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+    const xMin = xAt(g.min), xMax = xAt(g.max);
+    const xS = xAt(g.start_med), xE = Math.max(xS + 5, xAt(g.end_med));
+    const lbl = g.label.length > 20 ? g.label.slice(0, 19) + "…" : g.label;
+    return `
+      <g class="bar-row">
+        <title>${escapeHtml(g.label)}: median ${g.start_med}–${g.end_med} ${unit} (full span ${g.min}–${g.max} ${unit}, ${g.experiments} exp / ${g.papers} papers)</title>
+        <text x="${labelW - 10}" y="${y + 18}" text-anchor="end" font-size="12.5" font-weight="600" fill="#0f1117">${escapeHtml(lbl)}</text>
+        <line x1="${xMin.toFixed(1)}" y1="${y + 14}" x2="${xMax.toFixed(1)}" y2="${y + 14}" stroke="rgba(15,17,23,0.22)" stroke-width="2" stroke-linecap="round"/>
+        <rect class="bar-rect" x="${xS.toFixed(1)}" y="${y + 6}" width="${(xE - xS).toFixed(1)}" height="16" rx="8" fill="${color}" fill-opacity="0.88"/>
+        <circle cx="${xS.toFixed(1)}" cy="${y + 14}" r="3.2" fill="#0f1117"/>
+        <circle cx="${xE.toFixed(1)}" cy="${y + 14}" r="3.2" fill="#0f1117"/>
+        <text x="${labelW + plotW + 10}" y="${y + 18}" font-size="11.5" font-weight="500" fill="#475569">${g.start_med}–${g.end_med} ${unit} (${g.experiments})</text>
+      </g>`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${ticks}${rows}</svg>`;
+}
+
+function buildWorldMapSvg(points) {
+  const svgW = 640, svgH = 310;
+  const proj = (lon, lat) => [((lon + 180) / 360) * svgW, ((90 - lat) / 180) * svgH];
+  const maxVal = Math.max(1, ...points.map(p => p.experiments));
+
+  // Minimalist stylized continent silhouettes (equirectangular)
+  const continents = [
+    "M56,54 L132,36 L195,52 L176,102 L144,128 L122,124 L94,96 Z", // N. America
+    "M172,140 L218,154 L232,196 L204,254 L182,248 L166,184 Z",    // S. America
+    "M286,44 L378,38 L398,74 L350,86 L296,82 Z",                   // Europe
+    "M288,92 L366,94 L394,142 L366,222 L322,220 L294,154 Z",       // Africa
+    "M384,38 L554,48 L568,108 L508,142 L434,132 L392,92 Z",        // Asia
+    "M508,184 L574,186 L584,232 L526,236 Z",                       // Australia
+  ].map(d => `<path d="${d}" fill="rgba(15,17,23,0.055)" stroke="rgba(15,17,23,0.09)" stroke-width="1"/>`).join("");
+
+  const bubbles = points.map((p, idx) => {
+    const [x, y] = proj(p.lon, p.lat);
+    const r = 4 + Math.sqrt(p.experiments / maxVal) * 20;
+    const isTop = idx < 5;
+    const color = isTop ? "#4f46e5" : "#0ea5e9";
+    return `
+      <g class="bar-row">
+        <title>${escapeHtml(p.label)}: ${p.experiments} experiments (${p.papers} papers)</title>
+        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${color}" fill-opacity="${isTop ? 0.55 : 0.38}" stroke="${color}" stroke-width="1.3"/>
+        ${isTop ? `<text x="${x.toFixed(1)}" y="${(y + 3.5).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f1117">${p.experiments}</text>` : ""}
+      </g>`;
+  }).join("");
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}" style="background:rgba(248,250,252,0.75);border-radius:12px;border:1px solid var(--border-a);">
+      ${continents}
+      ${bubbles}
+    </svg>`;
+}
+
 function renderChartCard(chart) {
   if (!chart) return "";
   const cid = "chart_" + (++chartSeq);
-  chartRegistry[cid] = { chart, websiteMode: false };
+  const initView = chart.default_view || (chart.type === "world_map" ? "map" : "bar");
+  chartRegistry[cid] = {
+    chart,
+    websiteMode: false,
+    pieMode: initView === "pie",
+    lobeMode: false,
+    pctMode: true,
+    cumulativeMode: !!chart.default_cumulative,
+    mapMode: chart.type === "world_map",
+  };
 
-  let toggleHtml = "";
+  let controls = [];
   if (chart.has_website_toggle) {
-    toggleHtml = `
-      <label class="switch-wrap" onclick="toggleWebsiteChart('${cid}')">
-        <span>Include mixed 'both' (website view)</span>
-        <span class="switch-track" id="${cid}_track"><span class="switch-knob"></span></span>
-      </label>`;
+    controls.push(`
+      <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'websiteMode')">
+        <span>Website 'both'</span>
+        <span class="switch-track" id="${cid}_websiteMode"><span class="switch-knob"></span></span>
+      </label>`);
+  }
+  if (chart.has_lobe_toggle) {
+    controls.push(`
+      <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'lobeMode')">
+        <span>Lobes view</span>
+        <span class="switch-track" id="${cid}_lobeMode"><span class="switch-knob"></span></span>
+      </label>`);
+  }
+  if (chart.type === "bar" && chart.supports_pie) {
+    controls.push(`
+      <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'pieMode')">
+        <span>Pie chart</span>
+        <span class="switch-track ${initView === 'pie' ? 'on' : ''}" id="${cid}_pieMode"><span class="switch-knob"></span></span>
+      </label>`);
+  }
+  if (chart.type === "theory_matrix") {
+    controls.push(`
+      <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'pctMode')">
+        <span>% Share</span>
+        <span class="switch-track on" id="${cid}_pctMode"><span class="switch-knob"></span></span>
+      </label>`);
+  }
+  if (chart.type === "multi_line") {
+    controls.push(`
+      <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'cumulativeMode')">
+        <span>Cumulative</span>
+        <span class="switch-track ${chart.default_cumulative ? 'on' : ''}" id="${cid}_cumulativeMode"><span class="switch-knob"></span></span>
+      </label>`);
+  }
+  if (chart.type === "world_map") {
+    controls.push(`
+      <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'mapMode')">
+        <span>World map</span>
+        <span class="switch-track on" id="${cid}_mapMode"><span class="switch-knob"></span></span>
+      </label>`);
   }
 
-  let bodyHtml = "";
-  if (chart.type === "bar") {
-    bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${buildBarSvg(chart.items, chart.axis)}</div>`;
-  } else if (chart.type === "grouped_bar") {
-    bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${buildGroupedTheorySvg(chart.items)}</div>`;
-  } else if (chart.type === "year_trend") {
-    bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${buildYearTrendSvg(chart.items)}</div>`;
-  } else if (chart.type === "study_experiments") {
-    const cards = (chart.items || []).map(e => {
+  const bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${renderChartBodyHtml(chartRegistry[cid])}</div>`;
+
+  return `
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">${escapeHtml(chart.title)}</div>
+          <div class="chart-sub">${escapeHtml(chart.subtitle || "")}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">${controls.join("")}</div>
+      </div>
+      ${bodyHtml}
+    </div>`;
+}
+
+function renderChartBodyHtml(entry) {
+  const c = entry.chart;
+  if (c.type === "bar") {
+    let items = c.items;
+    if (entry.lobeMode && c.lobe_items) items = c.lobe_items;
+    else if (entry.websiteMode && c.website_items) items = c.website_items;
+    return entry.pieMode ? buildPieSvg(items) : buildBarSvg(items, c.axis);
+  }
+  if (c.type === "grouped_bar") return buildGroupedTheorySvg(c.items);
+  if (c.type === "year_trend") return buildYearTrendSvg(c.items);
+  if (c.type === "theory_matrix") return buildTheoryMatrixSvg(c, entry.pctMode);
+  if (c.type === "multi_line") return buildMultiLineSvg(c, entry.cumulativeMode);
+  if (c.type === "interval_range") return buildIntervalRangeSvg(c);
+  if (c.type === "world_map") return entry.mapMode ? buildWorldMapSvg(c.points || []) : buildBarSvg(c.items || [], "country");
+  if (c.type === "study_experiments") {
+    const cards = (c.items || []).map(e => {
       const tone = e.raw_reporting === "no_report" ? "emerald" : (e.raw_reporting === "report" ? "indigo" : "amber");
       return `
         <div class="study-exp-card">
@@ -1352,31 +1645,19 @@ function renderChartCard(chart) {
           </div>
         </div>`;
     }).join("");
-    bodyHtml = `<div class="study-strip">${cards}</div>`;
+    return `<div class="study-strip">${cards}</div>`;
   }
-
-  return `
-    <div class="chart-card">
-      <div class="chart-head">
-        <div>
-          <div class="chart-title">${escapeHtml(chart.title)}</div>
-          <div class="chart-sub">${escapeHtml(chart.subtitle || "")}</div>
-        </div>
-        ${toggleHtml}
-      </div>
-      ${bodyHtml}
-    </div>`;
+  return "";
 }
 
-function toggleWebsiteChart(cid) {
+function toggleChartOpt(cid, prop) {
   const entry = chartRegistry[cid];
   if (!entry) return;
-  entry.websiteMode = !entry.websiteMode;
-  const track = document.getElementById(cid + "_track");
-  if (track) track.classList.toggle("on", entry.websiteMode);
-  const items = entry.websiteMode && entry.chart.website_items ? entry.chart.website_items : entry.chart.items;
+  entry[prop] = !entry[prop];
+  const track = document.getElementById(cid + "_" + prop);
+  if (track) track.classList.toggle("on", entry[prop]);
   const svgWrap = document.getElementById(cid + "_svg");
-  if (svgWrap) svgWrap.innerHTML = buildBarSvg(items, entry.chart.axis);
+  if (svgWrap) svgWrap.innerHTML = renderChartBodyHtml(entry);
 }
 
 function renderEvidenceAccordion(traces, elapsed) {

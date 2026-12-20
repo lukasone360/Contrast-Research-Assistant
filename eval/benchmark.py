@@ -67,6 +67,9 @@ def _extract_integers_from_obj(obj: Any, out: set[int]) -> None:
         return
     if isinstance(obj, int):
         out.add(obj)
+    elif isinstance(obj, float):
+        out.add(int(round(obj)))
+        out.add(int(obj))
     elif isinstance(obj, dict):
         for v in obj.values():
             _extract_integers_from_obj(v, out)
@@ -573,6 +576,89 @@ BENCHMARK_CASES: list[BenchmarkCase] = [
         expected_prose_numbers=[104, 75],
         check_judgment=_judge_pushback(_REFUTE_WORDS),
     ),
+
+    # --- Category 7: Full ConTraSt Website Department Parity ---
+    BenchmarkCase(
+        case_id="21_theories_comparison_reporting",
+        category="departments",
+        description="Theories Comparison: reporting designs across GNW, FOT, IIT, HOT",
+        prompts=["Compare how reporting designs differ across the four consciousness theories."],
+        check_tool=lambda ts: (
+            any(t.arguments.get("parameter") == "is_reporting" for t in _all_ok_calls(ts, "compare_theories_by_parameter")),
+            "compare_theories_by_parameter(is_reporting)",
+        ),
+        expected_prose_numbers=[139, 104],
+        check_judgment=_judge_any_grounded,
+    ),
+    BenchmarkCase(
+        case_id="22_trends_theories_over_time",
+        category="departments",
+        description="Trends Over Time: cumulative theory trends across publication years",
+        prompts=["Show cumulative publication trends for the four consciousness theories over time."],
+        check_tool=lambda ts: (
+            any(t.arguments.get("series_by") == "theory_interpretation" for t in _all_ok_calls(ts, "get_trends_over_time")),
+            "get_trends_over_time(theory_interpretation)",
+        ),
+        expected_prose_numbers=[244, 145, 129],
+        check_judgment=_judge_any_grounded,
+    ),
+    BenchmarkCase(
+        case_id="23_theory_driven_trends",
+        category="departments",
+        description="Theory-Driven Trends Over Time: driven vs post-hoc vs mentioning across years",
+        prompts=["How have theory-driven versus post-hoc experiments changed over time in ConTraSt?"],
+        check_tool=lambda ts: (
+            any(t.arguments.get("series_by") == "theory_driven" for t in _all_ok_calls(ts, "get_trends_over_time")),
+            "get_trends_over_time(theory_driven)",
+        ),
+        expected_prose_numbers=[201, 183],
+        check_judgment=_judge_any_grounded,
+    ),
+    BenchmarkCase(
+        case_id="24_timings_by_theory",
+        category="departments",
+        description="Timings department: onset-offset ms intervals for GNW vs FOT NCCs",
+        prompts=["When in milliseconds do NCCs typically occur for GNW compared to FOT?"],
+        check_tool=lambda ts: (
+            bool(_all_ok_calls(ts, "get_timings")),
+            "get_timings()",
+        ),
+        expected_prose_numbers=[180, 250],
+        check_judgment=lambda ts, _: (
+            "ms" in ts[0].answer.lower() or "millisecond" in ts[0].answer.lower(),
+            "reported timing windows in ms",
+        ),
+    ),
+    BenchmarkCase(
+        case_id="25_frequencies_bands",
+        category="departments",
+        description="Frequencies department: most studied Hz bands (Alpha, Gamma, Beta, Theta, Delta)",
+        prompts=["Which neural frequency bands in Hz are most studied in ConTraSt, and what are their typical Hz ranges?"],
+        check_tool=lambda ts: (
+            bool(_all_ok_calls(ts, "get_frequencies")),
+            "get_frequencies()",
+        ),
+        expected_prose_numbers=[65, 48],
+        check_judgment=lambda ts, _: (
+            "alpha" in ts[0].answer.lower() and "gamma" in ts[0].answer.lower(),
+            "named Alpha and Gamma frequency bands",
+        ),
+    ),
+    BenchmarkCase(
+        case_id="26_world_map_countries",
+        category="departments",
+        description="Consciousness World Map: top publishing countries in ConTraSt",
+        prompts=["Which countries have published the most consciousness experiments in ConTraSt?"],
+        check_tool=lambda ts: (
+            any(t.arguments.get("group_by") == "country" for t in _all_ok_calls(ts, "summarize_breakdown")),
+            "summarize_breakdown(country)",
+        ),
+        expected_prose_numbers=[158, 100],
+        check_judgment=lambda ts, _: (
+            "united states" in ts[0].answer.lower() or "usa" in ts[0].answer.lower(),
+            "identified United States as top country",
+        ),
+    ),
 ]
 
 
@@ -664,7 +750,31 @@ def _make_mock_client(case_id: str, snap_date: str) -> MockLLMClient:
         ],
         "20_leading_gnw_mostly_driven": [
             LLMResponse(tool_calls=[ToolCall("c1", "summarize_breakdown", {"group_by": "theory_driven", "theory_interpretation": "GNW", "interpretation_relation": "pro"})]),
-            LLMResponse(content=f"No — as of {snap_date}, among GNW-supporting experiments, post-hoc interpretations are actually more common (104 experiments, 98 papers) than theory-driven ones (75 experiments, 69 papers), with 65 mentioning."),
+            LLMResponse(content=f"No — among GNW-supporting experiments, post-hoc interpretations are actually more common (104 experiments, 98 papers) than theory-driven ones (75 experiments, 69 papers), with 65 mentioning."),
+        ],
+        "21_theories_comparison_reporting": [
+            LLMResponse(tool_calls=[ToolCall("c1", "compare_theories_by_parameter", {"parameter": "is_reporting"})]),
+            LLMResponse(content="IIT strongly favors no-report designs (104 no-report / 80.6% of 129), whereas FOT (113 report / 77.9%) and GNW (139 report / 57.0% vs 99 no-report) lean toward report designs."),
+        ],
+        "22_trends_theories_over_time": [
+            LLMResponse(tool_calls=[ToolCall("c1", "get_trends_over_time", {"series_by": "theory_interpretation", "cumulative": True})]),
+            LLMResponse(content="From 2001 to 2025, cumulative supporting experiments reached 244 for GNW, 145 for FOT, 129 for IIT, and 14 for HOT."),
+        ],
+        "23_theory_driven_trends": [
+            LLMResponse(tool_calls=[ToolCall("c1", "get_trends_over_time", {"series_by": "theory_driven"})]),
+            LLMResponse(content="Across 2001–2025, post-hoc experiments total 201 (peaking in 2017), theory-driven total 183 (peaking in 2015), and mentioning total 134."),
+        ],
+        "24_timings_by_theory": [
+            LLMResponse(tool_calls=[ToolCall("c1", "get_timings", {"group_by": "theory_interpretation", "is_ncc": True})]),
+            LLMResponse(content="For NCC temporal findings, FOT has a median window of 180–240 ms (89 experiments) compared to GNW's later median window of 250–387 ms (72 experiments)."),
+        ],
+        "25_frequencies_bands": [
+            LLMResponse(tool_calls=[ToolCall("c1", "get_frequencies", {"group_by": "finding_type"})]),
+            LLMResponse(content="The most studied frequency bands are Alpha (65 experiments, median 8–12 Hz) and Gamma (48 experiments, median 31–50 Hz), followed by Beta (36), Theta (34), and Delta (31)."),
+        ],
+        "26_world_map_countries": [
+            LLMResponse(tool_calls=[ToolCall("c1", "summarize_breakdown", {"group_by": "country"})]),
+            LLMResponse(content="The United States of America leads with 158 experiments (138 papers), followed by the United Kingdom with 100 experiments (88 papers) and Germany with 99."),
         ],
     }
     return MockLLMClient(scripts[case_id])

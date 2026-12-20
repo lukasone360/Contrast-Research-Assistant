@@ -1,4 +1,4 @@
-"""Deterministic hero-result and ConTraSt-style chart builders from executed SQLite tool traces."""
+"""Deterministic hero-result and ConTraSt-style chart builders covering all 12 ConTraSt departments."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ _AXIS_LABELS: dict[str, str] = {
     "journal": "Journal",
     "country": "Country",
     "year": "Publication Year",
+    "is_ncc": "NCC Status",
 }
 
 _PRETTY_VALS: dict[str, str] = {
@@ -50,7 +51,6 @@ _PRETTY_VALS: dict[str, str] = {
     "text_search": "Text Search",
 }
 
-# Priority order for picking the primary "Parameter of Interest" axis (matching ConTraSt website graphs)
 _PRIMARY_PARAM_ORDER: tuple[str, ...] = (
     "stimulus_category",
     "atlas_tag",
@@ -71,6 +71,96 @@ _PRIMARY_PARAM_ORDER: tuple[str, ...] = (
     "country",
 )
 
+# Exact (lon, lat) coordinates for all 45 countries represented in ConTraSt
+_COUNTRY_COORDS: dict[str, tuple[float, float]] = {
+    "Argentina": (-64.0, -34.0),
+    "Australia": (134.0, -25.0),
+    "Austria": (14.5, 47.5),
+    "Belgium": (4.5, 50.8),
+    "Brazil": (-51.9, -14.2),
+    "Bulgaria": (25.5, 42.7),
+    "Canada": (-106.0, 56.0),
+    "Chile": (-71.5, -35.7),
+    "China": (104.2, 35.9),
+    "Colombia": (-74.3, 4.6),
+    "Cuba": (-77.8, 21.5),
+    "Denmark": (9.5, 56.3),
+    "Ecuador": (-78.2, -1.8),
+    "Estonia": (25.0, 58.6),
+    "Finland": (25.7, 61.9),
+    "France": (2.2, 46.2),
+    "Germany": (10.5, 51.2),
+    "Hong Kong": (114.2, 22.3),
+    "Hungary": (19.5, 47.2),
+    "India": (79.0, 21.0),
+    "Iran": (53.7, 32.4),
+    "Ireland": (-8.2, 53.4),
+    "Israel": (34.9, 31.0),
+    "Italy": (12.6, 41.9),
+    "Japan": (138.3, 36.2),
+    "Lebanon": (35.9, 33.9),
+    "Mexico": (-102.5, 23.6),
+    "Netherlands": (5.3, 52.1),
+    "New Zealand": (174.9, -40.9),
+    "Norway": (8.5, 60.5),
+    "Poland": (19.1, 51.9),
+    "Portugal": (-8.2, 39.4),
+    "Qatar": (51.2, 25.4),
+    "Russia": (95.0, 61.5),
+    "Serbia": (21.0, 44.0),
+    "South Africa": (22.9, -30.6),
+    "South Korea": (127.8, 35.9),
+    "Spain": (-3.7, 40.5),
+    "Sweden": (18.6, 60.1),
+    "Switzerland": (8.2, 46.8),
+    "Taiwan": (121.0, 23.7),
+    "Türkiye": (35.2, 39.0),
+    "United Kingdom": (-2.5, 54.0),
+    "United States of America": (-98.6, 39.8),
+    "Uruguay": (-55.8, -32.5),
+}
+
+
+def _aal_to_lobe(tag: str) -> str:
+    t = tag.lower()
+    if any(k in t for k in ("frontal", "precentral", "supp_motor", "rolandic", "rectus", "olfactory", "ofc", "paracentral")):
+        return "Frontal Lobe"
+    if any(k in t for k in ("parietal", "postcentral", "precuneus", "supramarginal", "angular")):
+        return "Parietal Lobe"
+    if any(k in t for k in ("occipital", "calcarine", "cuneus", "lingual")):
+        return "Occipital Lobe"
+    if any(k in t for k in ("temporal", "fusiform", "heschl")):
+        return "Temporal Lobe"
+    if any(k in t for k in ("cingulate", "hippocamp", "amygdala")):
+        return "Cingulate & Limbic"
+    if any(k in t for k in ("insula", "thalamus", "caudate", "putamen", "pallidum", "accumbens", "vta", "sn_", "raphes", "lc")):
+        return "Insular & Subcortical"
+    if any(k in t for k in ("cerebel", "vermis")):
+        return "Cerebellum"
+    return "Other / Subcortical"
+
+
+def _aggregate_lobes(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_lobe: dict[str, int] = {}
+    hl_lobe: str | None = None
+    for it in items:
+        lobe = _aal_to_lobe(str(it.get("raw_value") or it["label"]))
+        by_lobe[lobe] = by_lobe.get(lobe, 0) + int(it.get("experiments", 0))
+        if it.get("highlighted"):
+            hl_lobe = lobe
+    tot = sum(by_lobe.values()) or 1
+    return [
+        {
+            "label": lobe,
+            "raw_value": lobe,
+            "experiments": cnt,
+            "papers": cnt,
+            "percentage": round(100.0 * cnt / tot, 1),
+            "highlighted": lobe == hl_lobe,
+        }
+        for lobe, cnt in sorted(by_lobe.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
 
 def _pretty_val(val: Any) -> str:
     s = str(val)
@@ -78,7 +168,6 @@ def _pretty_val(val: Any) -> str:
 
 
 def _filter_tags_for_hero(filters_applied: dict[str, Any]) -> list[dict[str, str]]:
-    """Build semantic tinted filter pills for the Hero Result card."""
     tags: list[dict[str, str]] = []
     tone_map = {
         "stimulus_category": "rose",
@@ -95,18 +184,17 @@ def _filter_tags_for_hero(filters_applied: dict[str, Any]) -> list[dict[str, str
         "driven_by_theory": "violet",
         "theory_driven": "slate",
         "interpretation_relation": "violet",
+        "is_ncc": "amber",
     }
     skip = {"include_both_in_reporting", "atlas_scope"}
     for k, v in filters_applied.items():
         if k in skip or v is None:
             continue
-        label = _pretty_val(v)
+        label = "NCC Only" if (k == "is_ncc" and v is True) else ("Non-NCC" if (k == "is_ncc" and v is False) else _pretty_val(v))
         if k == "atlas_tag" and filters_applied.get("atlas_scope"):
-            scope_lbl = _pretty_val(filters_applied["atlas_scope"])
-            label = f"{label} ({scope_lbl})"
+            label = f"{label} ({_pretty_val(filters_applied['atlas_scope'])})"
         elif k == "theory_interpretation" and filters_applied.get("interpretation_relation"):
-            rel_lbl = _pretty_val(filters_applied["interpretation_relation"])
-            label = f"{rel_lbl} {label}"
+            label = f"{_pretty_val(filters_applied['interpretation_relation'])} {label}"
         elif k == "interpretation_relation" and filters_applied.get("theory_interpretation"):
             continue
         tags.append(
@@ -122,9 +210,12 @@ def _filter_tags_for_hero(filters_applied: dict[str, Any]) -> list[dict[str, str
 def _context_subtitle(context_filters: dict[str, Any]) -> str:
     parts = []
     for k, v in context_filters.items():
-        if k in ("include_both_in_reporting", "atlas_scope", "is_ncc") or v is None:
+        if k in ("include_both_in_reporting", "atlas_scope") or v is None:
             continue
-        parts.append(f"{_AXIS_LABELS.get(k, k)}: {_pretty_val(v)}")
+        if k == "is_ncc":
+            parts.append("NCC Only" if v else "Non-NCC")
+        else:
+            parts.append(f"{_AXIS_LABELS.get(k, k)}: {_pretty_val(v)}")
     return " · ".join(parts) if parts else "All approved ConTraSt experiments"
 
 
@@ -141,7 +232,7 @@ def _build_theory_grouped_chart(db: ContrastDB, filters: dict[str, Any]) -> dict
     )
     return {
         "type": "grouped_bar",
-        "title": "Experiments by Consciousness Theory (Pro vs. Challenges)",
+        "title": "Theory Support Overview (Pro vs. Challenges)",
         "subtitle": _context_subtitle(clean_filters),
         "series": ["Supporting (Pro)", "Challenging"],
         "items": [
@@ -161,7 +252,6 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
     res = trace.result
     applied = dict(res.get("filters_applied") or {})
 
-    # Pick the most specific ConTraSt "Parameter of Interest" axis that was filtered
     axis: str | None = None
     highlight_val: str | None = None
     for cand in _PRIMARY_PARAM_ORDER:
@@ -175,7 +265,6 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
         chart["highlight"] = highlight_val
         return chart
 
-    # Build sibling context filters (everything except the chosen axis)
     context_filters = {
         k: v for k, v in applied.items()
         if k not in (axis, "atlas_scope") and v is not None
@@ -185,7 +274,6 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
             context_filters["is_ncc"] = True
         context_filters.setdefault("technique", "fMRI")
 
-    # If no specific axis was filtered (e.g. text_query / year_min only), break down by publication year
     if axis is None:
         bd = db.summarize_breakdown("year", limit=40, **context_filters)
         return {
@@ -198,28 +286,30 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
             ],
         }
 
-    # Special case: if 0 matches AND multiple filters, drop the primary axis so user visually sees the context
     bd = db.summarize_breakdown(axis, limit=14, **context_filters)
+    tot_ctx = bd.get("total_experiment_count") or 1
     items = [
         {
             "label": _pretty_val(b["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else b["value"],
             "raw_value": b["value"],
             "experiments": b["experiment_count"],
             "papers": b["paper_count"],
+            "percentage": b.get("percentage", round(100.0 * b["experiment_count"] / tot_ctx, 1)),
             "highlighted": str(b["value"]).lower() == str(highlight_val).lower(),
         }
         for b in bd["buckets"]
     ]
 
-    # Ensure the highlighted target appears in the chart even if outside top 14 (or 0 matches)
     if highlight_val and not any(it["highlighted"] for it in items):
         pretty_hl = _pretty_val(highlight_val) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else highlight_val
+        ec = res.get("experiment_count", 0)
         items.append(
             {
                 "label": pretty_hl,
                 "raw_value": highlight_val,
-                "experiments": res.get("experiment_count", 0),
+                "experiments": ec,
                 "papers": res.get("paper_count", 0),
+                "percentage": round(100.0 * ec / tot_ctx, 1),
                 "highlighted": True,
             }
         )
@@ -231,10 +321,23 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
         "axis": axis,
         "highlight": highlight_val,
         "items": items[:15],
+        "supports_pie": axis in ("is_reporting", "type_of_consciousness", "theory_driven", "technique", "stimulus_category", "paradigm_family"),
     }
 
-    # If filtered by report/no_report, ALSO compute website-toggle variant (include_both_in_reporting=True)
-    # so the UI can provide a tactile squash-and-stretch toggle knob comparing clean vs ConTraSt website!
+    if axis == "atlas_tag":
+        all_atlas = db.summarize_breakdown("atlas_tag", limit=120, **context_filters)["buckets"]
+        all_items = [
+            {
+                "label": b["value"],
+                "raw_value": b["value"],
+                "experiments": b["experiment_count"],
+                "highlighted": str(b["value"]).lower() == str(highlight_val).lower(),
+            }
+            for b in all_atlas
+        ]
+        chart["lobe_items"] = _aggregate_lobes(all_items)
+        chart["has_lobe_toggle"] = True
+
     rep_val = context_filters.get("is_reporting")
     if rep_val in ("report", "no_report") and context_filters.get("include_both_in_reporting") is False:
         web_ctx = dict(context_filters)
@@ -246,6 +349,7 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
                 "raw_value": b["value"],
                 "experiments": b["experiment_count"],
                 "papers": b["paper_count"],
+                "percentage": b.get("percentage", 0.0),
                 "highlighted": str(b["value"]).lower() == str(highlight_val).lower(),
             }
             for b in web_bd["buckets"]
@@ -268,7 +372,7 @@ def _build_find_chart(db: ContrastDB, trace: ToolTrace) -> dict[str, Any] | None
 
 
 def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, Any]:
-    """Build deterministic `{hero, chart}` payload for a completed assistant turn."""
+    """Build deterministic `{hero, chart}` payload for any of the 12 ConTraSt departments."""
     ok_traces = [t for t in traces if not t.is_error]
     if not ok_traces:
         return {"hero": None, "chart": None}
@@ -276,7 +380,7 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
     hero: dict[str, Any] | None = None
     chart: dict[str, Any] | None = None
 
-    # Check if turn queried theory_interpretation (either compare_groups or pro+challenges breakdowns)
+    # 1. Theory Support Overview (compare_groups or dual pro/challenges breakdowns)
     comp_theory = [
         t for t in ok_traces
         if t.name == "compare_groups" and t.arguments.get("compare_by") == "theory_interpretation"
@@ -293,7 +397,6 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
             hero = {
                 "kind": "comparison",
                 "headline": f"{top['label']} leads with {top['pro']} supporting & {top['challenges']} challenging experiments",
-                "subline": "Across all four consciousness theory families in ConTraSt",
                 "stats": [
                     {"label": it["label"], "value": f"{it['pro']} pro / {it['challenges']} ch"}
                     for it in chart["items"]
@@ -302,10 +405,145 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
             }
         return {"hero": hero, "chart": chart}
 
-    # Otherwise inspect the final primary empirical tool call
     primary = ok_traces[-1]
     res = primary.result
 
+    # 2. Theories Comparison (2D cross-tab: parameter x 4 theories)
+    if primary.name == "compare_theories_by_parameter":
+        param = res.get("parameter", "")
+        rel = res.get("interpretation_relation", "pro")
+        theories = res.get("theories") or []
+        categories = res.get("categories") or []
+        pretty_cats = [
+            _pretty_val(c) if param in ("is_reporting", "type_of_consciousness", "theory_driven") else c
+            for c in categories
+        ]
+        stats = []
+        for th in theories:
+            top_b = max(th["breakdown"], key=lambda x: x["experiment_count"]) if th["breakdown"] else None
+            if top_b and top_b["experiment_count"] > 0:
+                c_lbl = _pretty_val(top_b["category"]) if param in ("is_reporting", "type_of_consciousness", "theory_driven") else top_b["category"]
+                stats.append({"label": th["theory"], "value": f"top: {c_lbl} ({top_b['percentage']}%)"})
+            else:
+                stats.append({"label": th["theory"], "value": f"{th['total_experiments']} exp"})
+        hero = {
+            "kind": "comparison",
+            "headline": f"Comparing {_AXIS_LABELS.get(param, param)} across all four theories ({_pretty_val(rel)})",
+            "stats": stats,
+            "tags": _filter_tags_for_hero(res.get("filters_applied") or {}),
+        }
+        chart = {
+            "type": "theory_matrix",
+            "title": f"Theories Comparison: {_AXIS_LABELS.get(param, param)}",
+            "subtitle": f"Experiments {_pretty_val(rel).lower()} each theory · {_context_subtitle(res.get('filters_applied') or {})}",
+            "parameter": param,
+            "categories": pretty_cats,
+            "theories": [
+                {
+                    "theory": th["theory"],
+                    "total_experiments": th["total_experiments"],
+                    "total_papers": th["total_papers"],
+                    "breakdown": [
+                        {
+                            "category": _pretty_val(b["category"]) if param in ("is_reporting", "type_of_consciousness", "theory_driven") else b["category"],
+                            "experiments": b["experiment_count"],
+                            "papers": b["paper_count"],
+                            "percentage": b["percentage"],
+                        }
+                        for b in th["breakdown"]
+                    ],
+                }
+                for th in theories
+            ],
+        }
+        return {"hero": hero, "chart": chart}
+
+    # 3. Trends Over Time / Theory-Driven Over Time (multi-line SVG)
+    if primary.name == "get_trends_over_time":
+        years = res.get("years") or []
+        series = res.get("series") or []
+        sby = res.get("series_by", "overall")
+        cum_default = bool(res.get("cumulative", False))
+        yr_range = res.get("year_range") or ([years[0], years[-1]] if years else [])
+        top_s = series[0] if series else None
+        hero = {
+            "kind": "comparison",
+            "headline": (
+                f"{_AXIS_LABELS.get(sby, sby)} trends ({yr_range[0]}–{yr_range[1]})"
+                if yr_range
+                else "Trends over time"
+            ),
+            "stats": [
+                {
+                    "label": _pretty_val(s["name"]) if sby in ("theory_driven", "is_reporting", "type_of_consciousness") else s["name"],
+                    "value": f"{s['total_experiments']} exp (peak {s['peak_year']})",
+                }
+                for s in series[:4]
+            ],
+            "tags": _filter_tags_for_hero(res.get("filters_applied") or {}),
+        }
+        chart = {
+            "type": "multi_line",
+            "title": f"Trends Over Time by {_AXIS_LABELS.get(sby, sby)}",
+            "subtitle": _context_subtitle(res.get("filters_applied") or {}),
+            "years": years,
+            "default_cumulative": cum_default,
+            "series": [
+                {
+                    "name": _pretty_val(s["name"]) if sby in ("theory_driven", "is_reporting", "type_of_consciousness") else s["name"],
+                    "total": s["total_experiments"],
+                    "annual": s["annual"],
+                    "cumulative": s["cumulative"],
+                }
+                for s in series
+            ],
+        }
+        return {"hero": hero, "chart": chart}
+
+    # 4. Timings (ms) & Frequencies (Hz)
+    if primary.name in ("get_timings", "get_frequencies"):
+        groups = res.get("groups") or []
+        unit = res.get("unit", "ms")
+        fam = res.get("family", "Temporal")
+        gby = res.get("group_by", "finding_type")
+        tot_e = res.get("total_experiment_count", 0)
+        tot_p = res.get("total_paper_count", 0)
+        hero = {
+            "kind": "comparison",
+            "headline": f"{'Timing' if unit == 'ms' else 'Frequency'} windows across {tot_e} experiments ({tot_p} papers)",
+            "stats": [
+                {
+                    "label": _pretty_val(g["group"]) if gby in ("is_reporting",) else g["group"],
+                    "value": f"{g['start_median']}–{g['end_median']} {unit} ({g['experiment_count']} exp)",
+                }
+                for g in groups[:4]
+            ],
+            "tags": _filter_tags_for_hero(res.get("filters_applied") or {}),
+        }
+        chart = {
+            "type": "interval_range",
+            "title": f"{fam} Intervals ({unit}) by {_AXIS_LABELS.get(gby, gby)}",
+            "subtitle": f"Median onset–offset range & min–max span · {_context_subtitle(res.get('filters_applied') or {})}",
+            "unit": unit,
+            "groups": [
+                {
+                    "label": _pretty_val(g["group"]) if gby in ("is_reporting",) else g["group"],
+                    "experiments": g["experiment_count"],
+                    "papers": g["paper_count"],
+                    "tags": g["tag_count"],
+                    "min": g["start_min"],
+                    "q25": g["start_q25"],
+                    "start_med": g["start_median"],
+                    "end_med": g["end_median"],
+                    "q75": g["end_q75"],
+                    "max": g["end_max"],
+                }
+                for g in groups[:12]
+            ],
+        }
+        return {"hero": hero, "chart": chart}
+
+    # 5. Free Queries
     if primary.name == "find_experiments":
         exp_cnt = res.get("experiment_count", 0)
         paper_cnt = res.get("paper_count", 0)
@@ -330,6 +568,7 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
         }
         chart = _build_find_chart(db, primary)
 
+    # 6. Parameter Distribution Bar / Pie, Journals, Anatomical Findings, World Map
     elif primary.name in ("summarize_breakdown", "compare_groups"):
         buckets = res.get("buckets") or []
         axis = res.get("group_by") or res.get("compare_by") or ""
@@ -338,39 +577,72 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
         tags = _filter_tags_for_hero(res.get("filters_applied") or {})
         if buckets:
             top = buckets[0]
+            pretty_top = _pretty_val(top["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else top["value"]
             hero = {
                 "kind": "breakdown",
                 "experiment_count": tot_exp,
                 "paper_count": tot_papers,
                 "axis_label": _AXIS_LABELS.get(axis, axis),
-                "top_bucket": _pretty_val(top["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else top["value"],
+                "top_bucket": pretty_top,
                 "top_count": top["experiment_count"],
                 "stats": [
                     {
                         "label": _pretty_val(b["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else b["value"],
-                        "value": f"{b['experiment_count']} exp",
+                        "value": f"{b['experiment_count']} exp ({b.get('percentage', 0)}%)",
                     }
                     for b in buckets[:4]
                 ],
                 "tags": tags,
             }
-            chart_type = "year_trend" if axis == "year" else "bar"
-            chart = {
-                "type": chart_type,
-                "title": f"Number of Experiments by {_AXIS_LABELS.get(axis, axis)}",
-                "subtitle": _context_subtitle(res.get("filters_applied") or {}),
-                "axis": axis,
-                "items": [
-                    {
-                        "label": _pretty_val(b["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else b["value"],
-                        "raw_value": b["value"],
-                        "experiments": b["experiment_count"],
-                        "papers": b["paper_count"],
-                        "highlighted": i == 0 and chart_type != "year_trend",
-                    }
-                    for i, b in enumerate(buckets[:15])
-                ],
-            }
+            items = [
+                {
+                    "label": _pretty_val(b["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else b["value"],
+                    "raw_value": b["value"],
+                    "experiments": b["experiment_count"],
+                    "papers": b["paper_count"],
+                    "percentage": b.get("percentage", 0.0),
+                    "highlighted": i == 0 and axis != "year",
+                }
+                for i, b in enumerate(buckets)
+            ]
+
+            if axis == "country":
+                map_points = []
+                for it in items:
+                    coords = _COUNTRY_COORDS.get(it["raw_value"])
+                    if coords:
+                        map_points.append({**it, "lon": coords[0], "lat": coords[1]})
+                chart = {
+                    "type": "world_map",
+                    "title": "Consciousness World Map — Experiments by Country",
+                    "subtitle": f"{len(items)} countries · {_context_subtitle(res.get('filters_applied') or {})}",
+                    "points": map_points,
+                    "items": items[:15],
+                }
+            elif axis == "year":
+                chart = {
+                    "type": "year_trend",
+                    "title": "Number of Experiments by Publication Year",
+                    "subtitle": _context_subtitle(res.get("filters_applied") or {}),
+                    "items": items,
+                }
+            else:
+                req_style = res.get("chart_style")
+                default_pie = (req_style == "pie") or (
+                    req_style is None and axis in ("is_reporting", "type_of_consciousness", "theory_driven") and len(items) <= 5
+                )
+                chart = {
+                    "type": "bar",
+                    "default_view": "pie" if default_pie else "bar",
+                    "supports_pie": True,
+                    "title": f"Distribution by {_AXIS_LABELS.get(axis, axis)}",
+                    "subtitle": _context_subtitle(res.get("filters_applied") or {}),
+                    "axis": axis,
+                    "items": items[:15],
+                }
+                if axis == "atlas_tag":
+                    chart["lobe_items"] = _aggregate_lobes(items)
+                    chart["has_lobe_toggle"] = True
 
     elif primary.name == "get_study_details" and res.get("doi"):
         exps = res.get("experiments") or []

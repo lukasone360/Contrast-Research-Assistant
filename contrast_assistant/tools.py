@@ -160,6 +160,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "year_min": {"type": "integer"},
                     "year_max": {"type": "integer"},
                     "limit": {"type": "integer", "description": "Max buckets returned (positive integer, default 50; omit for default)."},
+                    "chart_style": {
+                        "type": "string",
+                        "enum": ["bar", "pie"],
+                        "description": "Visual preference hint: set 'pie' when the user asks for a pie chart, percentages, or proportional shares.",
+                    },
                 },
                 "required": ["group_by"],
                 "additionalProperties": False,
@@ -190,6 +195,137 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "year_max": {"type": "integer"},
                 },
                 "required": ["compare_by"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_theories_by_parameter",
+            "description": (
+                "Cross-tabulate a parameter (e.g. technique, is_reporting, type_of_consciousness, theory_driven, "
+                "paradigm_family, stimulus_category, journal, country, atlas_tag) side-by-side across all four consciousness "
+                "theories (GNW, FOT, IIT, HOT), returning counts and percentages within each theory (ConTraSt 'Theories Comparison')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "parameter": {
+                        "type": "string",
+                        "enum": list(ContrastDB.THEORY_COMPARE_PARAMETERS),
+                        "description": "Parameter to compare across GNW, FOT, IIT, and HOT.",
+                    },
+                    "interpretation_relation": {
+                        "type": "string",
+                        "enum": ["pro", "challenges"],
+                        "description": "Default 'pro' (experiments supporting each theory). Use 'challenges' for challenging experiments.",
+                    },
+                    "technique": {"type": "string"},
+                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
+                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
+                    "year_min": {"type": "integer"},
+                    "year_max": {"type": "integer"},
+                    "limit": {"type": "integer", "description": "Max top categories to compare (default 8)."},
+                },
+                "required": ["parameter"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_trends_over_time",
+            "description": (
+                "Analyze annual and cumulative publication trends across years, optionally split into multiple series "
+                "(by theory_interpretation, theory_driven, is_reporting, type_of_consciousness, technique, or overall). "
+                "Use for 'Trends Over Time' and 'Theory-Driven Over Time' questions."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "series_by": {
+                        "type": "string",
+                        "enum": list(ContrastDB.TREND_SERIES_BY),
+                        "description": "How to split trend lines over years (default 'theory_interpretation'). Use 'theory_driven' for theory-driven vs post-hoc trends.",
+                    },
+                    "cumulative": {
+                        "type": "boolean",
+                        "description": "Default false (annual counts). Set true if user asks for cumulative growth over time.",
+                    },
+                    "interpretation_relation": {
+                        "type": "string",
+                        "enum": ["pro", "challenges"],
+                        "description": "Used when series_by='theory_interpretation' (default 'pro').",
+                    },
+                    "technique": {"type": "string"},
+                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
+                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
+                    "theory_interpretation": {"type": "string"},
+                    "paradigm_family": {"type": "string"},
+                    "year_min": {"type": "integer"},
+                    "year_max": {"type": "integer"},
+                    "top_n": {"type": "integer", "description": "Max trend lines returned (default 6)."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_timings",
+            "description": (
+                "Analyze Temporal FindingTag onset-offset timing intervals in milliseconds (e.g. VAN, P300, N2pc, Recurrent Processing) "
+                "grouped by finding_type, theory_interpretation, is_ncc, technique, or is_reporting (ConTraSt 'Timings' department)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "group_by": {
+                        "type": "string",
+                        "enum": list(ContrastDB.SIGNAL_GROUP_BY),
+                        "description": "Dimension to group timing windows by (default 'finding_type'). Use 'theory_interpretation' to compare NCC timing across theories.",
+                    },
+                    "finding_type": {"type": "string", "description": "Filter to a specific Temporal tag (e.g. P300, VAN, N1, P1, N2pc)."},
+                    "theory_interpretation": {"type": "string", "description": "Theory code: GNW, FOT, IIT, or HOT."},
+                    "interpretation_relation": {"type": "string", "enum": ["pro", "challenges"]},
+                    "technique": {"type": "string"},
+                    "is_ncc": {"type": "boolean", "description": "True for NCC-only temporal findings, False for non-NCC."},
+                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
+                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
+                    "limit": {"type": "integer", "description": "Max groups returned (default 12)."},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_frequencies",
+            "description": (
+                "Analyze Frequency FindingTag Hz bands (Alpha, Beta, Gamma, Theta, Delta) "
+                "grouped by finding_type, theory_interpretation, is_ncc, technique, or is_reporting (ConTraSt 'Frequencies' department)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "group_by": {
+                        "type": "string",
+                        "enum": list(ContrastDB.SIGNAL_GROUP_BY),
+                        "description": "Dimension to group frequency bands by (default 'finding_type').",
+                    },
+                    "finding_type": {"type": "string", "description": "Filter to a specific frequency band (Alpha, Beta, Gamma, Theta, Delta)."},
+                    "theory_interpretation": {"type": "string", "description": "Theory code: GNW, FOT, IIT, or HOT."},
+                    "interpretation_relation": {"type": "string", "enum": ["pro", "challenges"]},
+                    "technique": {"type": "string"},
+                    "is_ncc": {"type": "boolean", "description": "True for NCC-only frequency findings, False for non-NCC."},
+                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
+                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
+                    "limit": {"type": "integer", "description": "Max groups returned (default 12)."},
+                },
                 "additionalProperties": False,
             },
         },
@@ -242,6 +378,10 @@ class ToolDispatcher:
             "get_study_details": self.db.get_study_details,
             "summarize_breakdown": self.db.summarize_breakdown,
             "compare_groups": self.db.compare_groups,
+            "compare_theories_by_parameter": self.db.compare_theories_by_parameter,
+            "get_trends_over_time": self.db.get_trends_over_time,
+            "get_timings": self.db.get_timings,
+            "get_frequencies": self.db.get_frequencies,
             "list_vocabulary": self.db.list_vocabulary,
             "list_excluded_studies": self.db.list_excluded_studies,
         }

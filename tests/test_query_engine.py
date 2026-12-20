@@ -174,6 +174,45 @@ class TestContrastQueryEngine(unittest.TestCase):
         ex = self.db.list_excluded_studies()
         self.assertGreaterEqual(ex["count"], 1)
 
+    def test_new_contrast_departments(self) -> None:
+        # 1. Theories Comparison (2D cross-tab)
+        comp = self.db.compare_theories_by_parameter("is_reporting")
+        by_th = {r["theory"]: r for r in comp["theories"]}
+        self.assertEqual(by_th["IIT"]["total_experiments"], 129)
+        iit_nr = [b for b in by_th["IIT"]["breakdown"] if b["category"] == "no_report"][0]
+        self.assertEqual(iit_nr["experiment_count"], 104)
+        self.assertAlmostEqual(iit_nr["percentage"], 80.6, places=1)
+
+        # 2. Trends Over Time (annual + cumulative)
+        tr = self.db.get_trends_over_time(series_by="theory_interpretation", cumulative=True)
+        self.assertEqual(tr["year_range"], [2001, 2025])
+        s_map = {s["name"]: s for s in tr["series"]}
+        self.assertEqual(s_map["GNW"]["total_experiments"], 244)
+        self.assertEqual(s_map["GNW"]["cumulative"][-1], 244)
+
+        # 3. Theory-Driven Trends Over Time
+        td = self.db.get_trends_over_time(series_by="theory_driven")
+        self.assertEqual({s["name"] for s in td["series"]}, {"post-hoc", "driven", "mentioning"})
+
+        # 4. Timings (ms)
+        tm = self.db.get_timings(group_by="theory_interpretation", is_ncc=True)
+        self.assertEqual(tm["unit"], "ms")
+        tm_map = {g["group"]: g for g in tm["groups"]}
+        self.assertEqual(tm_map["FOT"]["start_median"], 180.0)
+        self.assertEqual(tm_map["GNW"]["start_median"], 250.0)
+
+        # 5. Frequencies (Hz)
+        fr = self.db.get_frequencies(group_by="finding_type")
+        self.assertEqual(fr["unit"], "Hz")
+        fr_map = {g["group"]: g for g in fr["groups"]}
+        self.assertEqual(fr_map["Alpha"]["experiment_count"], 65)
+        self.assertEqual(fr_map["Gamma"]["experiment_count"], 48)
+
+        # 6. Percentages on summarize_breakdown
+        rep_bd = self.db.summarize_breakdown("is_reporting", chart_style="pie")
+        self.assertEqual(rep_bd["chart_style"], "pie")
+        self.assertAlmostEqual(sum(b["percentage"] for b in rep_bd["buckets"]), 100.0, delta=0.3)
+
 
 if __name__ == "__main__":
     unittest.main()

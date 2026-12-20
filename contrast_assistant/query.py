@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import json
 import sqlite3
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -742,11 +743,14 @@ class ContrastDB:
         group_by: str,
         *,
         limit: int = 50,
+        chart_style: str | None = None,
         **filters: Any,
     ) -> dict[str, Any]:
         """Group matching experiments by an axis, returning exact experiment and distinct paper counts per bucket."""
         if limit is None or limit <= 0:
             limit = 50
+        if chart_style is not None and chart_style not in ("bar", "pie"):
+            raise ValidationError("chart_style", chart_style, ["bar", "pie"])
         if group_by not in self.GROUP_BY_FIELDS:
             raise ValidationError("group_by", group_by, list(self.GROUP_BY_FIELDS))
 
@@ -874,11 +878,12 @@ class ContrastDB:
                 "find_experiments(is_reporting='no_report', include_both_in_reporting=True)."
             )
 
-        return {
+        tot_exp = tot["exp_cnt"] or 0
+        out: dict[str, Any] = {
             "snapshot_date": self.snapshot_date,
             "group_by": group_by,
             "total_paper_count": tot["paper_cnt"],
-            "total_experiment_count": tot["exp_cnt"],
+            "total_experiment_count": tot_exp,
             "filters_applied": filters_applied,
             "boundary_notes": boundary_notes,
             "buckets": [
@@ -886,10 +891,14 @@ class ContrastDB:
                     "value": r["bucket"],
                     "experiment_count": r["exp_cnt"],
                     "paper_count": r["paper_cnt"],
+                    "percentage": round(100.0 * r["exp_cnt"] / tot_exp, 1) if tot_exp else 0.0,
                 }
                 for r in rows
             ],
         }
+        if chart_style:
+            out["chart_style"] = chart_style
+        return out
 
     def compare_groups(
         self,
@@ -931,6 +940,421 @@ class ContrastDB:
             }
 
         return self.summarize_breakdown(group_by=compare_by, **filters)
+
+    THEORY_COMPARE_PARAMETERS = (
+        "technique",
+        "is_reporting",
+        "type_of_consciousness",
+        "theory_driven",
+        "type_of_experiment",
+        "paradigm_family",
+        "stimulus_category",
+        "stimulus_modality",
+        "finding_family",
+        "finding_type",
+        "atlas_tag",
+        "task",
+        "measure_type",
+        "sample_type",
+        "journal",
+        "country",
+    )
+
+    TREND_SERIES_BY = (
+        "overall",
+        "theory_interpretation",
+        "theory_driven",
+        "is_reporting",
+        "type_of_consciousness",
+        "technique",
+    )
+
+    SIGNAL_GROUP_BY = (
+        "finding_type",
+        "theory_interpretation",
+        "is_ncc",
+        "technique",
+        "is_reporting",
+    )
+
+    def compare_theories_by_parameter(
+        self,
+        parameter: str,
+        *,
+        interpretation_relation: str = "pro",
+        limit: int = 8,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Cross-tabulate a parameter across the four consciousness theories (ConTraSt 'Theories Comparison' department)."""
+        if parameter not in self.THEORY_COMPARE_PARAMETERS:
+            raise ValidationError("parameter", parameter, list(self.THEORY_COMPARE_PARAMETERS))
+        rel = self._validate_vocab("interpretation_relation", interpretation_relation, "interpretation_relations")
+        if limit is None or limit <= 0:
+            limit = 8
+
+        clean_filters = {
+            k: v for k, v in filters.items()
+            if k not in ("theory_interpretation", "interpretation_relation") and v is not None
+        }
+        theories = ["GNW", "FOT", "IIT", "HOT"]
+        theory_results: dict[str, dict[str, Any]] = {}
+        cat_totals: dict[str, int] = {}
+
+        for th in theories:
+            bd = self.summarize_breakdown(
+                group_by=parameter,
+                limit=50,
+                theory_interpretation=th,
+                interpretation_relation=rel,
+                **clean_filters,
+            )
+            theory_results[th] = bd
+            for b in bd["buckets"]:
+                cat_totals[b["value"]] = cat_totals.get(b["value"], 0) + b["experiment_count"]
+
+        top_categories = [
+            k for k, _ in sorted(cat_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+        ]
+
+        rows: list[dict[str, Any]] = []
+        for th in theories:
+            bd = theory_results[th]
+            bmap = {b["value"]: b for b in bd["buckets"]}
+            tot_e = bd["total_experiment_count"]
+            tot_p = bd["total_paper_count"]
+            rows.append(
+                {
+                    "theory": th,
+                    "total_experiments": tot_e,
+                    "total_papers": tot_p,
+                    "breakdown": [
+                        {
+                            "category": cat,
+                            "experiment_count": bmap[cat]["experiment_count"] if cat in bmap else 0,
+                            "paper_count": bmap[cat]["paper_count"] if cat in bmap else 0,
+                            "percentage": round(100.0 * bmap[cat]["experiment_count"] / tot_e, 1)
+                            if (cat in bmap and tot_e)
+                            else 0.0,
+                        }
+                        for cat in top_categories
+                    ],
+                }
+            )
+
+        return {
+            "snapshot_date": self.snapshot_date,
+            "parameter": parameter,
+            "interpretation_relation": rel,
+            "filters_applied": clean_filters,
+            "categories": top_categories,
+            "theories": rows,
+            "boundary_notes": [
+                f"Comparing '{parameter}' across experiments coded as '{rel}' each theory family.",
+                "An experiment can be interpreted as supporting/challenging multiple theories simultaneously.",
+            ],
+        }
+
+    def get_trends_over_time(
+        self,
+        *,
+        series_by: str = "theory_interpretation",
+        cumulative: bool = False,
+        interpretation_relation: str = "pro",
+        top_n: int = 6,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Annual and cumulative publication trends over time (ConTraSt 'Trends Over Time' & 'Theory-Driven' departments)."""
+        if series_by not in self.TREND_SERIES_BY:
+            raise ValidationError("series_by", series_by, list(self.TREND_SERIES_BY))
+        if top_n is None or top_n <= 0:
+            top_n = 6
+
+        clean_filters = {k: v for k, v in filters.items() if v is not None}
+        if series_by == "theory_interpretation":
+            rel = self._validate_vocab("interpretation_relation", interpretation_relation, "interpretation_relations")
+            clean_filters.pop("interpretation_relation", None)
+        else:
+            rel = None
+
+        clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**clean_filters)
+        clauses.append("s.year IS NOT NULL")
+
+        join_sql = ""
+        series_expr = "'All matching'"
+        extra_clauses: list[str] = []
+        extra_params: list[Any] = []
+
+        if series_by == "theory_interpretation":
+            join_sql = "JOIN experiment_interpretations g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.theory_code"
+            extra_clauses.append("g.relation = ?")
+            extra_params.append(rel)
+            if filters_applied.get("theory_interpretation"):
+                extra_clauses.append("g.theory_code = ?")
+                extra_params.append(filters_applied["theory_interpretation"])
+        elif series_by in ("theory_driven", "is_reporting", "type_of_consciousness"):
+            series_expr = f"e.{series_by}"
+        elif series_by == "technique":
+            join_sql = "JOIN experiment_techniques g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.technique"
+
+        where_sql = f"WHERE {' AND '.join(clauses + extra_clauses)}"
+        rows = self._conn.execute(
+            f"""
+            SELECT s.year AS yr, {series_expr} AS ser,
+                   COUNT(DISTINCT e.experiment_id) AS exp_cnt,
+                   COUNT(DISTINCT e.doi) AS paper_cnt
+            FROM experiments e
+            JOIN studies s ON s.doi = e.doi
+            {join_sql}
+            {where_sql}
+            GROUP BY yr, ser
+            ORDER BY yr ASC, ser ASC
+            """,
+            [*params, *extra_params],
+        ).fetchall()
+
+        if not rows:
+            return {
+                "snapshot_date": self.snapshot_date,
+                "series_by": series_by,
+                "cumulative": bool(cumulative),
+                "filters_applied": filters_applied,
+                "years": [],
+                "series": [],
+                "boundary_notes": boundary_notes,
+            }
+
+        years = sorted({int(r["yr"]) for r in rows})
+        by_series: dict[str, dict[int, int]] = {}
+        series_totals: dict[str, int] = {}
+        for r in rows:
+            s_name = str(r["ser"])
+            yr = int(r["yr"])
+            cnt = int(r["exp_cnt"])
+            by_series.setdefault(s_name, {})[yr] = cnt
+            series_totals[s_name] = series_totals.get(s_name, 0) + cnt
+
+        ordered_names = [k for k, _ in sorted(series_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:top_n]]
+
+        series_out: list[dict[str, Any]] = []
+        for s_name in ordered_names:
+            ymap = by_series[s_name]
+            annual = [ymap.get(y, 0) for y in years]
+            cum: list[int] = []
+            running = 0
+            for c in annual:
+                running += c
+                cum.append(running)
+            peak_val = max(annual) if annual else 0
+            peak_yr = years[annual.index(peak_val)] if annual else None
+            series_out.append(
+                {
+                    "name": s_name,
+                    "total_experiments": running,
+                    "peak_year": peak_yr,
+                    "peak_count": peak_val,
+                    "first_year": next((y for y, c in zip(years, annual) if c > 0), None),
+                    "latest_year": next((y for y, c in zip(reversed(years), reversed(annual)) if c > 0), None),
+                    "annual": annual,
+                    "cumulative": cum,
+                }
+            )
+
+        if series_by == "theory_interpretation":
+            boundary_notes.append(f"Trends show experiments coded as '{rel}' each theory family by publication year.")
+
+        return {
+            "snapshot_date": self.snapshot_date,
+            "series_by": series_by,
+            "cumulative": bool(cumulative),
+            "interpretation_relation": rel,
+            "filters_applied": filters_applied,
+            "years": years,
+            "year_range": [years[0], years[-1]],
+            "series": series_out,
+            "boundary_notes": boundary_notes,
+        }
+
+    @staticmethod
+    def _quantiles(vals: list[float]) -> tuple[float, float, float]:
+        s = sorted(vals)
+        n = len(s)
+        if n == 0:
+            return (0.0, 0.0, 0.0)
+        if n == 1:
+            return (round(s[0], 1), round(s[0], 1), round(s[0], 1))
+        med = statistics.median(s)
+        lo = s[: n // 2]
+        hi = s[(n + 1) // 2 :]
+        q25 = statistics.median(lo) if lo else s[0]
+        q75 = statistics.median(hi) if hi else s[-1]
+        return (round(q25, 1), round(med, 1), round(q75, 1))
+
+    def _query_signal_family(
+        self,
+        *,
+        family: str,
+        low_col: str,
+        high_col: str,
+        unit: str,
+        group_by: str,
+        limit: int,
+        filters: dict[str, Any],
+    ) -> dict[str, Any]:
+        if group_by not in self.SIGNAL_GROUP_BY:
+            raise ValidationError("group_by", group_by, list(self.SIGNAL_GROUP_BY))
+        if limit is None or limit <= 0:
+            limit = 15
+
+        # Handle tag-level filters directly on the signal finding_tags row `ft`
+        ft_clauses = [f"ft.family = ?", f"ft.{low_col} IS NOT NULL"]
+        ft_params: list[Any] = [family]
+
+        exp_filters = dict(filters)
+        ft_finding_type = exp_filters.pop("finding_type", None)
+        ft_is_ncc = exp_filters.pop("is_ncc", None)
+        ft_rel = exp_filters.get("interpretation_relation")
+
+        if ft_finding_type is not None:
+            val = self._validate_vocab("finding_type", str(ft_finding_type), "finding_types")
+            ft_clauses.append("ft.tag_type = ?")
+            ft_params.append(val)
+        if ft_is_ncc is not None:
+            ft_clauses.append("ft.is_ncc = ?")
+            ft_params.append(1 if ft_is_ncc else 0)
+
+        clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**exp_filters)
+        if ft_finding_type is not None:
+            filters_applied["finding_type"] = val
+        if ft_is_ncc is not None:
+            filters_applied["is_ncc"] = bool(ft_is_ncc)
+
+        join_sql = "JOIN finding_tags ft ON ft.experiment_id = e.experiment_id"
+        group_expr = "ft.tag_type"
+        extra_clauses: list[str] = []
+        extra_params: list[Any] = []
+
+        if group_by == "finding_type":
+            group_expr = "ft.tag_type"
+        elif group_by == "is_ncc":
+            group_expr = "CASE WHEN ft.is_ncc = 1 THEN 'NCC' ELSE 'Non-NCC' END"
+        elif group_by == "technique":
+            group_expr = "COALESCE(NULLIF(ft.technique, ''), 'Unspecified')"
+        elif group_by == "is_reporting":
+            group_expr = "e.is_reporting"
+        elif group_by == "theory_interpretation":
+            join_sql += " JOIN experiment_interpretations g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.theory_code"
+            rel_val = filters_applied.get("interpretation_relation") or "pro"
+            extra_clauses.append("g.relation = ?")
+            extra_params.append(rel_val)
+
+        where_sql = f"WHERE {' AND '.join(clauses + ft_clauses + extra_clauses)}"
+        raw_rows = self._conn.execute(
+            f"""
+            SELECT {group_expr} AS grp,
+                   e.experiment_id,
+                   e.doi,
+                   ft.{low_col} AS lo,
+                   COALESCE(ft.{high_col}, ft.{low_col}) AS hi,
+                   ft.is_ncc
+            FROM experiments e
+            JOIN studies s ON s.doi = e.doi
+            {join_sql}
+            {where_sql}
+            """,
+            [*params, *ft_params, *extra_params],
+        ).fetchall()
+
+        all_exps: set[int] = set()
+        all_dois: set[str] = set()
+        grouped: dict[str, dict[str, Any]] = {}
+
+        for r in raw_rows:
+            g = str(r["grp"])
+            eid = int(r["experiment_id"])
+            doi = str(r["doi"])
+            lo = float(r["lo"])
+            hi = float(r["hi"])
+            all_exps.add(eid)
+            all_dois.add(doi)
+            bucket = grouped.setdefault(g, {"exps": set(), "dois": set(), "lows": [], "highs": []})
+            bucket["exps"].add(eid)
+            bucket["dois"].add(doi)
+            bucket["lows"].append(lo)
+            bucket["highs"].append(hi)
+
+        groups_out: list[dict[str, Any]] = []
+        for g, data in sorted(grouped.items(), key=lambda kv: (-len(kv[1]["exps"]), kv[0]))[:limit]:
+            lo_q25, lo_med, lo_q75 = self._quantiles(data["lows"])
+            hi_q25, hi_med, hi_q75 = self._quantiles(data["highs"])
+            groups_out.append(
+                {
+                    "group": g,
+                    "experiment_count": len(data["exps"]),
+                    "paper_count": len(data["dois"]),
+                    "tag_count": len(data["lows"]),
+                    "start_min": round(min(data["lows"]), 1),
+                    "start_q25": lo_q25,
+                    "start_median": lo_med,
+                    "start_mean": round(sum(data["lows"]) / len(data["lows"]), 1),
+                    "end_median": hi_med,
+                    "end_q75": hi_q75,
+                    "end_mean": round(sum(data["highs"]) / len(data["highs"]), 1),
+                    "end_max": round(max(data["highs"]), 1),
+                }
+            )
+
+        return {
+            "snapshot_date": self.snapshot_date,
+            "family": family,
+            "unit": unit,
+            "group_by": group_by,
+            "total_experiment_count": len(all_exps),
+            "total_paper_count": len(all_dois),
+            "total_tag_count": len(raw_rows),
+            "filters_applied": filters_applied,
+            "groups": groups_out,
+            "boundary_notes": boundary_notes
+            + [f"Aggregated across {len(raw_rows)} coded '{family}' FindingTag intervals (unit: {unit})."],
+        }
+
+    def get_timings(
+        self,
+        *,
+        group_by: str = "finding_type",
+        limit: int = 12,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Summarize Temporal FindingTag onset-offset intervals in milliseconds (ConTraSt 'Timings' department)."""
+        return self._query_signal_family(
+            family="Temporal",
+            low_col="onset",
+            high_col="offset",
+            unit="ms",
+            group_by=group_by,
+            limit=limit,
+            filters=filters,
+        )
+
+    def get_frequencies(
+        self,
+        *,
+        group_by: str = "finding_type",
+        limit: int = 12,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Summarize Frequency FindingTag Hz bands (ConTraSt 'Frequencies' department)."""
+        return self._query_signal_family(
+            family="Frequency",
+            low_col="band_lower_bound",
+            high_col="band_higher_bound",
+            unit="Hz",
+            group_by=group_by,
+            limit=limit,
+            filters=filters,
+        )
 
     def list_excluded_studies(self, search: str | None = None) -> dict[str, Any]:
         """Return studies recorded in ConTraSt's public excluded_studies endpoint."""
