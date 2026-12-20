@@ -81,6 +81,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
 <style>
   :root {
     --font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -742,6 +743,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .chart-svg-wrap {
     width: 100%;
     overflow-x: auto;
+  }
+  .plotly-box {
+    width: 100%;
+    min-height: 320px;
+  }
+  .plotly-pie-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+    width: 100%;
+  }
+  .plotly-mini-pie {
+    min-height: 240px;
+    background: rgba(248, 249, 252, 0.55);
+    border: 1px solid var(--border-a);
+    border-radius: 12px;
   }
   .chart-svg {
     width: 100%;
@@ -1673,7 +1690,7 @@ function renderChartCard(chart) {
   if (chart.type === "theory_matrix") {
     controls.push(`
       <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'pctMode')">
-        <span>% Share</span>
+        <span>4-Pie View</span>
         <span class="switch-track on" id="${cid}_pctMode"><span class="switch-knob"></span></span>
       </label>`);
   }
@@ -1692,7 +1709,7 @@ function renderChartCard(chart) {
       </label>`);
   }
 
-  const bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${renderChartBodyHtml(chartRegistry[cid])}</div>`;
+  const bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg" data-plotly-cid="${cid}"></div>`;
 
   return `
     <div class="chart-card">
@@ -1744,14 +1761,435 @@ function renderChartBodyHtml(entry) {
   return "";
 }
 
+// Exact color palette from Mudrik-Lab/ContrastFront (src/Utils/Colors.jsx)
+const CONTRAST_DESIGNER_COLORS = [
+  "#FFCFD2", "#F1C0E8", "#CFBAF0", "#A3C4F3", "#90DBF4", "#8EECF5", "#98F5E1", "#B9FBC0",
+  "#E6E2A6", "#EAC6A7", "#EDA6AA", "#D79FCD", "#B199D5", "#85A6D6", "#75BCD4", "#73CCD5",
+  "#7BD6C3", "#96E39E", "#D2CC7F", "#D7A77F", "#DB7C82", "#BD7DB2", "#9379BB", "#6789B9",
+  "#5A9DB4", "#58ACB5", "#5FB8A5", "#72CC7C", "#BDB759", "#C48957", "#CA535A", "#A45C96",
+  "#7458A0", "#496B9B", "#3E7F94", "#3D8D94", "#429986", "#4FB459", "#B3AC46", "#BB7A43"
+];
+const CONTRAST_BAR_COLORS = [
+  "#BDB759", "#96E39E", "#7BD6C3", "#75BCD4", "#6789B9", "#85A6D6", "#9379BB", "#BD7DB2",
+  "#DB7C82", "#D7A77F", "#D2CC7F", "#72CC7C", "#5FB8A5", "#58ACB5", "#5A9DB4"
+];
+
+function hexToRgba(hex, alpha) {
+  const h = hex.replace("#", "");
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+const PLOTLY_CONFIG = {
+  responsive: true,
+  displaylogo: false,
+  modeBarButtonsToRemove: ["lasso2d", "select2d", "autoScale2d"],
+};
+
+const PLOTLY_FONT = { family: "IBM Plex Sans, -apple-system, sans-serif", color: "#0f1117" };
+
+function mountPlotlyChart(cid) {
+  const entry = chartRegistry[cid];
+  const el = document.getElementById(cid + "_svg");
+  if (!entry || !el) return;
+  const c = entry.chart;
+
+  // Fallback to inline SVG if Plotly CDN is unavailable (offline)
+  if (typeof window.Plotly === "undefined" || c.type === "study_experiments") {
+    el.innerHTML = renderChartBodyHtml(entry);
+    return;
+  }
+
+  el.innerHTML = "";
+
+  // 1. Parameters Distribution Pie — exact 2-ring concentric Plotly pie from ContrastFront/ParametersDistributionPie.jsx
+  if (c.type === "bar" && entry.pieMode && c.has_sunburst && !entry.lobeMode) {
+    const sb = (entry.websiteMode && c.sunburst_website_items) ? c.sunburst_website_items : c.sunburst_items;
+    const values1 = [], labels1 = [], colors1 = [];
+    const values2 = [], labels2 = [], outsideColors = [];
+    sb.forEach((parent, idx) => {
+      const col = CONTRAST_DESIGNER_COLORS[idx % CONTRAST_DESIGNER_COLORS.length];
+      values1.push(parent.total);
+      labels1.push(parent.label);
+      colors1.push(col);
+      (parent.children || []).forEach(ch => {
+        values2.push(ch.experiments);
+        labels2.push(`${ch.theory_combo}<br>(${parent.label})`);
+        outsideColors.push(hexToRgba(col, 0.7));
+      });
+    });
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = "460px";
+    el.appendChild(div);
+    Plotly.newPlot(div, [
+      {
+        direction: "clockwise",
+        values: values1,
+        labels: labels1,
+        sort: false,
+        type: "pie",
+        textinfo: "label",
+        textfont: { size: 15, family: PLOTLY_FONT.family, color: "#1e293b" },
+        hovertemplate: "<b>%{label}</b>: %{value} exp<extra></extra>",
+        textposition: "inside",
+        insidetextorientation: "horizontal",
+        hole: 0.1,
+        domain: { x: [0, 1], y: [0.125, 0.875] },
+        marker: { colors: colors1, line: { width: 1.2, color: "white" } },
+      },
+      {
+        direction: "clockwise",
+        values: values2,
+        labels: labels2,
+        text: values2.map((v, i) => labels2[i].split("<br>")[0] + "<br>" + v),
+        sort: false,
+        type: "pie",
+        textinfo: "text",
+        textfont: { size: 11, family: PLOTLY_FONT.family, color: "#1e293b" },
+        hovertemplate: "<b>%{label}</b>: %{value} exp<extra></extra>",
+        hole: 0.75,
+        textposition: "inside",
+        insidetextorientation: "horizontal",
+        domain: { x: [0, 1], y: [0, 1] },
+        marker: { colors: outsideColors, line: { width: 1, color: "white" } },
+      },
+    ], {
+      font: PLOTLY_FONT,
+      showlegend: false,
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+      margin: { t: 10, b: 10, l: 10, r: 10 },
+      height: 460,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+
+  // 2. Simple Donut Pie (when no sunburst or lobe view)
+  if (c.type === "bar" && entry.pieMode) {
+    const items = (entry.lobeMode && c.lobe_items) ? c.lobe_items : ((entry.websiteMode && c.website_items) ? c.website_items : c.items);
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = "340px";
+    el.appendChild(div);
+    Plotly.newPlot(div, [{
+      type: "pie",
+      labels: items.map(i => i.label),
+      values: items.map(i => i.experiments),
+      hole: 0.42,
+      marker: { colors: items.map((_, i) => CONTRAST_DESIGNER_COLORS[i % CONTRAST_DESIGNER_COLORS.length]), line: { color: "#fff", width: 1.5 } },
+      textinfo: "label+percent",
+      hovertemplate: "<b>%{label}</b><br>%{value} experiments (%{percent})<extra></extra>",
+    }], {
+      font: PLOTLY_FONT,
+      paper_bgcolor: "rgba(0,0,0,0)",
+      margin: { t: 14, b: 14, l: 14, r: 14 },
+      height: 340,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+
+  // 3. Free Queries & Parameter Distribution Bar — exact ContrastFront horizontal Plotly bar
+  if (c.type === "bar") {
+    const items = (entry.lobeMode && c.lobe_items) ? c.lobe_items : ((entry.websiteMode && c.website_items) ? c.website_items : c.items);
+    const rev = [...items].reverse();
+    const colors = rev.map((it, idx) => it.highlighted ? "#0f1117" : CONTRAST_BAR_COLORS[(rev.length - 1 - idx) % CONTRAST_BAR_COLORS.length]);
+    const h = Math.max(260, rev.length * 32 + 70);
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = h + "px";
+    el.appendChild(div);
+    Plotly.newPlot(div, [{
+      type: "bar",
+      orientation: "h",
+      x: rev.map(i => i.experiments),
+      y: rev.map(i => i.label),
+      customdata: rev.map(i => i.papers),
+      marker: { color: colors, line: { width: 0 } },
+      hovertemplate: "(%{x}, %{y})<br>%{customdata} papers<extra></extra>",
+    }], {
+      font: PLOTLY_FONT,
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+      xaxis: { side: "top", title: { text: "Number of experiments", font: { size: 13 } }, gridcolor: "rgba(15,17,23,0.06)", zeroline: false },
+      yaxis: { automargin: true, tickangle: -20, tickfont: { size: 12 } },
+      margin: { t: 48, b: 16, l: 140, r: 24 },
+      height: h,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+
+  // 4. Theory Support Overview — exact ContrastFront TheoryGrandOverviewBar.jsx (Supports #58ACB5 vs Challenges #9379BB)
+  if (c.type === "grouped_bar") {
+    const rev = [...c.items].reverse();
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = "300px";
+    el.appendChild(div);
+    Plotly.newPlot(div, [
+      {
+        type: "bar",
+        orientation: "h",
+        name: "Supports",
+        x: rev.map(i => i.pro),
+        y: rev.map(i => i.label),
+        text: rev.map(i => i.pro),
+        textposition: "inside",
+        insidetextanchor: "middle",
+        textfont: { size: 13, color: "white" },
+        marker: { color: "#58ACB5" },
+        hovertemplate: "<b>%{y}</b> — Supports: %{x} exp<extra></extra>",
+      },
+      {
+        type: "bar",
+        orientation: "h",
+        name: "Challenges",
+        x: rev.map(i => i.challenges),
+        y: rev.map(i => i.label),
+        text: rev.map(i => i.challenges),
+        textposition: "inside",
+        insidetextanchor: "middle",
+        textfont: { size: 13, color: "white" },
+        marker: { color: "#9379BB" },
+        hovertemplate: "<b>%{y}</b> — Challenges: %{x} exp<extra></extra>",
+      },
+    ], {
+      font: PLOTLY_FONT,
+      barmode: "group",
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+      legend: { orientation: "h", x: 0.5, xanchor: "center", y: 1.16 },
+      xaxis: { gridcolor: "rgba(15,17,23,0.06)" },
+      yaxis: { automargin: true, tickfont: { size: 13, weight: 600 } },
+      margin: { t: 44, b: 30, l: 64, r: 20 },
+      height: 300,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+
+  // 5. Theories Comparison — exact ContrastFront TheoriesComparison.jsx (4 side-by-side Plotly pies OR stacked bars)
+  if (c.type === "theory_matrix") {
+    const catColor = {};
+    (c.categories || []).forEach((cat, idx) => { catColor[cat] = CONTRAST_DESIGNER_COLORS[idx % CONTRAST_DESIGNER_COLORS.length]; });
+    if (entry.pctMode) {
+      const grid = document.createElement("div");
+      grid.className = "plotly-pie-grid";
+      el.appendChild(grid);
+      (c.theories || []).forEach(th => {
+        const sub = document.createElement("div");
+        sub.className = "plotly-mini-pie";
+        grid.appendChild(sub);
+        const nonZero = th.breakdown.filter(b => b.experiments > 0);
+        Plotly.newPlot(sub, [{
+          type: "pie",
+          labels: nonZero.map(b => b.category),
+          values: nonZero.map(b => b.experiments),
+          marker: { colors: nonZero.map(b => catColor[b.category]), line: { color: "#fff", width: 1.2 } },
+          textinfo: "label+value",
+          textposition: "inside",
+          textfont: { size: 11, color: "#1e293b" },
+          hovertemplate: `<b>${escapeHtml(th.theory)} · %{label}</b><br>%{value} exp (%{percent})<extra></extra>`,
+        }], {
+          font: PLOTLY_FONT,
+          title: { text: `${th.theory} (${th.total_experiments} exp)`, font: { size: 14 } },
+          showlegend: false,
+          paper_bgcolor: "rgba(0,0,0,0)",
+          margin: { t: 38, b: 10, l: 10, r: 10 },
+          height: 240,
+        }, { responsive: true, displayModeBar: false });
+      });
+    } else {
+      const div = document.createElement("div");
+      div.className = "plotly-box";
+      div.style.height = "300px";
+      el.appendChild(div);
+      const traces = (c.categories || []).map(cat => ({
+        type: "bar",
+        name: cat,
+        x: (c.theories || []).map(th => th.theory),
+        y: (c.theories || []).map(th => {
+          const hit = th.breakdown.find(b => b.category === cat);
+          return hit ? hit.experiments : 0;
+        }),
+        marker: { color: catColor[cat] },
+      }));
+      Plotly.newPlot(div, traces, {
+        font: PLOTLY_FONT,
+        barmode: "group",
+        paper_bgcolor: "rgba(0,0,0,0)",
+        plot_bgcolor: "rgba(0,0,0,0)",
+        legend: { orientation: "h", y: -0.22 },
+        yaxis: { title: "Experiments", gridcolor: "rgba(15,17,23,0.06)" },
+        margin: { t: 18, b: 64, l: 48, r: 16 },
+        height: 300,
+      }, PLOTLY_CONFIG);
+    }
+    return;
+  }
+
+  // 6. Trends Over Time — exact ContrastFront AcrossTheYears.jsx (Plotly scatter lines+markers)
+  if (c.type === "multi_line" || c.type === "year_trend") {
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = "320px";
+    el.appendChild(div);
+    const traces = c.type === "multi_line"
+      ? (c.series || []).map((s, idx) => ({
+          type: "scatter",
+          mode: "lines+markers",
+          name: `${s.name} (${s.total})`,
+          x: c.years,
+          y: entry.cumulativeMode ? s.cumulative : s.annual,
+          line: { width: 2.5, color: SERIES_COLORS[idx % SERIES_COLORS.length] },
+          marker: { size: 5 },
+        }))
+      : [{
+          type: "bar",
+          x: (c.items || []).map(i => i.label),
+          y: (c.items || []).map(i => i.experiments),
+          marker: { color: "#58ACB5" },
+          hovertemplate: "%{x}: %{y} experiments<extra></extra>",
+        }];
+    Plotly.newPlot(div, traces, {
+      font: PLOTLY_FONT,
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+      legend: { orientation: "h", x: 0.5, xanchor: "center", y: 1.15 },
+      xaxis: { title: "Year", gridcolor: "rgba(15,17,23,0.05)" },
+      yaxis: { title: entry.cumulativeMode ? "Cumulative experiments" : "Experiments", gridcolor: "rgba(15,17,23,0.06)" },
+      margin: { t: 44, b: 44, l: 54, r: 18 },
+      height: 320,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+
+  // 7. Timings (ms) & Frequencies (Hz) — exact ContrastFront Timings.jsx / Frequencies.jsx Plotly scatter intervals
+  if (c.type === "interval_range") {
+    const groups = [...(c.groups || [])].reverse();
+    const unit = c.unit || "ms";
+    const h = Math.max(260, groups.length * 36 + 70);
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = h + "px";
+    el.appendChild(div);
+    const traces = [];
+    groups.forEach((g, idx) => {
+      const col = SERIES_COLORS[(groups.length - 1 - idx) % SERIES_COLORS.length];
+      // Min-max span whisker
+      traces.push({
+        type: "scatter",
+        mode: "lines",
+        x: [g.min, g.max],
+        y: [g.label, g.label],
+        line: { width: 2, color: "rgba(15,17,23,0.22)" },
+        hoverinfo: "skip",
+        showlegend: false,
+      });
+      // Median onset-offset interval bar (matching ConTraSt Timings/Frequencies scatter lines)
+      traces.push({
+        type: "scatter",
+        mode: "lines+markers",
+        x: [g.start_med, g.end_med],
+        y: [g.label, g.label],
+        line: { width: 7, color: col },
+        marker: { size: 7, color: col, line: { color: "#fff", width: 1.2 } },
+        hovertemplate: `<b>${escapeHtml(g.label)}</b><br>Median: ${g.start_med}–${g.end_med} ${unit}<br>Full span: ${g.min}–${g.max} ${unit}<br>${g.experiments} exp (${g.papers} papers)<extra></extra>`,
+        showlegend: false,
+      });
+    });
+    Plotly.newPlot(div, traces, {
+      font: PLOTLY_FONT,
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(0,0,0,0)",
+      xaxis: { title: unit === "ms" ? "Time window (ms)" : "Frequency band (Hz)", gridcolor: "rgba(15,17,23,0.06)" },
+      yaxis: { automargin: true },
+      margin: { t: 18, b: 44, l: 145, r: 24 },
+      height: h,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+
+  // 8. Consciousness World Map — exact ContrastFront WorldMap.jsx Plotly choropleth!
+  if (c.type === "world_map") {
+    if (!entry.mapMode) {
+      const rev = [...(c.items || [])].reverse();
+      const h = Math.max(280, rev.length * 28 + 60);
+      const div = document.createElement("div");
+      div.className = "plotly-box";
+      div.style.height = h + "px";
+      el.appendChild(div);
+      Plotly.newPlot(div, [{
+        type: "bar",
+        orientation: "h",
+        x: rev.map(i => i.experiments),
+        y: rev.map(i => i.label),
+        marker: { color: "#7458A0" },
+        hovertemplate: "<b>%{y}</b>: %{x} experiments<extra></extra>",
+      }], {
+        font: PLOTLY_FONT,
+        paper_bgcolor: "rgba(0,0,0,0)",
+        plot_bgcolor: "rgba(0,0,0,0)",
+        xaxis: { side: "top", title: "Number of experiments", gridcolor: "rgba(15,17,23,0.06)" },
+        yaxis: { automargin: true },
+        margin: { t: 46, b: 16, l: 150, r: 20 },
+        height: h,
+      }, PLOTLY_CONFIG);
+      return;
+    }
+    const pts = c.points || [];
+    const div = document.createElement("div");
+    div.className = "plotly-box";
+    div.style.height = "380px";
+    el.appendChild(div);
+    Plotly.newPlot(div, [{
+      type: "choropleth",
+      locationmode: "country names",
+      locations: pts.map(p => p.label === "Türkiye" ? "Turkey" : p.label),
+      z: pts.map(p => p.experiments),
+      text: pts.map(p => `${p.label}: ${p.experiments} experiments (${p.papers} papers)`),
+      hoverinfo: "text",
+      colorscale: [
+        [0.0, "rgb(100, 56, 110)"],
+        [0.25, "rgb(88, 58, 136)"],
+        [0.5, "rgb(161, 113, 240)"],
+        [0.75, "rgb(194, 123, 255)"],
+        [1.0, "rgb(252, 208, 255)"],
+      ],
+      reversescale: true,
+      zmin: 0,
+      colorbar: { len: 0.55, orientation: "h", x: 0.5, y: -0.05, title: "# of experiments" },
+    }], {
+      font: PLOTLY_FONT,
+      geo: {
+        scope: "world",
+        showframe: false,
+        showcoastlines: true,
+        showcountries: true,
+        showland: true,
+        showocean: true,
+        oceancolor: "#eef6fc",
+        landcolor: "#f1f5f9",
+        countrycolor: "#ffffff",
+        coastlinecolor: "#cbd5e1",
+        projection: { type: "equirectangular" },
+      },
+      paper_bgcolor: "rgba(0,0,0,0)",
+      margin: { t: 6, b: 36, l: 6, r: 6 },
+      height: 380,
+    }, PLOTLY_CONFIG);
+    return;
+  }
+}
+
 function toggleChartOpt(cid, prop) {
   const entry = chartRegistry[cid];
   if (!entry) return;
   entry[prop] = !entry[prop];
   const track = document.getElementById(cid + "_" + prop);
   if (track) track.classList.toggle("on", entry[prop]);
-  const svgWrap = document.getElementById(cid + "_svg");
-  if (svgWrap) svgWrap.innerHTML = renderChartBodyHtml(entry);
+  mountPlotlyChart(cid);
 }
 
 function renderEvidenceAccordion(traces, elapsed) {
@@ -1894,6 +2332,7 @@ async function sendMessage() {
           const evHtml = renderEvidenceAccordion(payload.tool_traces, payload.elapsed_s);
           wrap.innerHTML = `<div class="assistant-stack">${heroHtml}${chartHtml}${proseHtml}${evHtml}</div>`;
           box.appendChild(wrap);
+          wrap.querySelectorAll("[data-plotly-cid]").forEach(node => mountPlotlyChart(node.getAttribute("data-plotly-cid")));
           box.scrollTop = box.scrollHeight;
         } else if (ev === "error") {
           clearInterval(phaseTimer);
