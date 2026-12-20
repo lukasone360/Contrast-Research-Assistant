@@ -65,7 +65,7 @@ class ContrastDB:
 
     def __init__(self, db_path: Path | str | None = None, data_dir: Path | str = DEFAULT_DATA_DIR):
         self.db_path = Path(db_path) if db_path is not None else resolve_latest_db_path(data_dir)
-        self._conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        self._conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._meta = self._load_meta()
         self._vocab_cache: dict[str, dict[str, str]] = {}
@@ -248,6 +248,15 @@ class ContrastDB:
             clauses.append("e.type_of_experiment = ?")
             params.append(toe)
             filters_applied["type_of_experiment"] = toe
+
+        if driven_by_theory is not None and interpretation_relation is not None and theory_interpretation is None:
+            raise ValidationError(
+                field="driven_by_theory",
+                value=driven_by_theory,
+                suggestions=[
+                    "Use theory_interpretation (not driven_by_theory) together with interpretation_relation ('pro' or 'challenges')."
+                ],
+            )
 
         if driven_by_theory is not None:
             dbt = self._validate_theory("driven_by_theory", driven_by_theory)
@@ -782,6 +791,12 @@ class ContrastDB:
         if multi_valued:
             boundary_notes.append(
                 f"'{group_by}' is multi-valued per experiment; bucket counts can sum to more than total_experiments ({tot['exp_cnt']})."
+            )
+        if group_by == "is_reporting" and filters.get("include_both_in_reporting") and not filters.get("is_reporting"):
+            boundary_notes.append(
+                "Note: group_by='is_reporting' always lists 'report', 'no_report', and 'both' as separate buckets; "
+                "to get the website's combined count (merging 'both' into report or no_report), call "
+                "find_experiments(is_reporting='no_report', include_both_in_reporting=True)."
             )
 
         return {

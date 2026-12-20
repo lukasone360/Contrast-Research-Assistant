@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
+import threading
 import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock as unittest_mock
 
@@ -21,6 +25,8 @@ from contrast_assistant import (
     ToolDispatcher,
     build_system_prompt,
 )
+from contrast_assistant.web import WebAppState, make_handler
+from eval.benchmark import _check_prose_faithfulness, _make_mock_client, run_benchmark
 from eval.smoke_test import _make_mock_client_for_case, run_smoke_suite
 
 
@@ -101,9 +107,15 @@ class TestResearchAssistantLoop(unittest.TestCase):
         res, is_err = disp.execute("find_experiments", {"atlas_tag": "Insula", "atlas_scope": "ncc_only", "limit": 0})
         self.assertFalse(is_err)
         self.assertEqual(res["experiment_count"], 21)
-        self.assertEqual(len(res["experiments_preview"]), 10)
+        self.assertEqual(len(res["experiments_preview"]), 5)
         self.assertTrue(res["preview_truncated"])
         self.assertIn("preview_note", res)
+
+        # Misusing driven_by_theory + interpretation_relation should return a guiding validation error
+        err_res, is_err2 = disp.execute("find_experiments", {"driven_by_theory": "GNW", "interpretation_relation": "pro"})
+        self.assertTrue(is_err2)
+        self.assertEqual(err_res["error"], "validation_error")
+        self.assertIn("theory_interpretation", err_res["suggestions"][0])
 
     def test_ollama_client_formats_native_chat_with_num_ctx(self) -> None:
         client = OllamaClient(model="ministral-3:8b", base_url="http://localhost:11434/v1", num_ctx=16384)
@@ -143,6 +155,66 @@ class TestResearchAssistantLoop(unittest.TestCase):
         self.assertEqual(payload["messages"][3]["tool_name"], "find_experiments")
         self.assertEqual(resp.content, "ok")
         self.assertEqual(resp.usage["total_tokens"], 110)
+
+    def test_20_case_benchmark_offline_and_faithfulness_catcher(self) -> None:
+        snap = self.db.snapshot_date
+        report = run_benchmark(self.db, lambda cid: _make_mock_client(cid, snap), label="mock")
+        self.assertEqual(report["total_cases"], 20)
+        self.assertEqual(report["overall_passed"], 20)
+
+        # Verify prose_faithfulness catches fabricated subgroup split from truncated preview
+        bad_mock = MockLLMClient(
+            [
+                LLMResponse(tool_calls=[ToolCall("c1", "find_experiments", {"atlas_tag": "Insula", "atlas_scope": "ncc_only"})]),
+                LLMResponse(content=f"As of {snap}, there are 21 experiments across 20 papers (11 report, 10 no-report)."),
+            ]
+        )
+        asst = ResearchAssistant(self.db, bad_mock)
+        turn = asst.ask("How many fMRI insula NCC experiments?")
+        ok, msg = _check_prose_faithfulness([turn], snap)
+        self.assertFalse(ok)
+        self.assertIn("11 report", msg)
+
+    def test_web_ui_endpoints_and_sse_chat(self) -> None:
+        mock = MockLLMClient(
+            [
+                LLMResponse(tool_calls=[ToolCall("c1", "find_experiments", {"atlas_tag": "Insula", "atlas_scope": "ncc_only"})]),
+                LLMResponse(content=f"As of {self.db.snapshot_date}, 21 experiments across 20 papers."),
+            ]
+        )
+        state = WebAppState(self.db, mock, provider="mock")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn(b"ConTraSt Research Assistant", r.read())
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/info") as r:
+                info = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(info["snapshot"]["experiment_count"], 518)
+                self.assertEqual(info["provider"], "mock")
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat",
+                data=json.dumps({"session_id": "t1", "message": "Insula NCC?"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as r:
+                sse = r.read().decode("utf-8")
+                self.assertIn("event: tool", sse)
+                self.assertIn("event: answer", sse)
+                self.assertIn("21 experiments", sse)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/transcript?session_id=t1") as r:
+                tr = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(len(tr["turns"]), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

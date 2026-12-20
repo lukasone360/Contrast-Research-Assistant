@@ -22,3 +22,6 @@ data/latest.json
 video_explainer/media/
 video_explainer/output/
 video_explainer/narration/
+
+# Local eval run outputs (regenerable via eval/benchmark.py)
+eval/results/

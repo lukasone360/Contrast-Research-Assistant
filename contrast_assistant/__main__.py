@@ -10,6 +10,7 @@ from .assistant import ResearchAssistant
 from .llm import create_client
 from .query import ContrastDB, ValidationError
 from .sync import sync_snapshot
+from .web import run_web_server
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -56,11 +57,19 @@ def main(argv: list[str] | None = None) -> int:
     p_vocab.add_argument("--search", default=None)
 
     p_chat = sub.add_parser("chat", help="Start an interactive LLM research assistant session")
-    p_chat.add_argument("--provider", default="openai", help="openai | anthropic | gemini | openrouter | ollama")
+    p_chat.add_argument("--provider", default="ollama", help="ollama | openai | anthropic | gemini | openrouter")
     p_chat.add_argument("--model", default=None, help="Override default model for the provider")
     p_chat.add_argument("--base-url", default=None, dest="base_url", help="Override API base URL")
     p_chat.add_argument("--show-tools", action="store_true", dest="show_tools", help="Print tool calls and counts")
     p_chat.add_argument("--save-transcript", default=None, dest="save_transcript", help="Save JSON transcript on exit")
+
+    p_web = sub.add_parser("web", help="Start the local demo web UI in your browser")
+    p_web.add_argument("--provider", default="ollama", help="ollama | openai | anthropic | gemini | openrouter")
+    p_web.add_argument("--model", default=None, help="Override default model for the provider")
+    p_web.add_argument("--base-url", default=None, dest="base_url", help="Override API base URL")
+    p_web.add_argument("--host", default="127.0.0.1")
+    p_web.add_argument("--port", type=int, default=8765)
+    p_web.add_argument("--open", action="store_true", dest="open_browser", help="Open browser automatically")
 
     args = parser.parse_args(argv)
 
@@ -130,6 +139,21 @@ def main(argv: list[str] | None = None) -> int:
                 if args.save_transcript:
                     assistant.save_transcript(args.save_transcript)
                     print(f"Saved transcript to {args.save_transcript}")
+                return 0
+            elif args.cmd == "web":
+                try:
+                    llm = create_client(args.provider, model=args.model, base_url=args.base_url)
+                except ValueError as exc:
+                    print(f"Configuration error: {exc}", file=sys.stderr)
+                    return 2
+                run_web_server(
+                    db,
+                    llm,
+                    provider=args.provider,
+                    host=args.host,
+                    port=args.port,
+                    open_browser=args.open_browser,
+                )
                 return 0
             else:
                 parser.error(f"Unknown command {args.cmd}")

@@ -40,18 +40,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "type": "string",
                         "enum": ["Neuroscientific", "Behavioral", "Both"],
                     },
-                    "driven_by_theory": {
-                        "type": "string",
-                        "description": "Theory code: GNW, FOT, IIT, or HOT.",
-                    },
                     "theory_interpretation": {
                         "type": "string",
-                        "description": "Theory code interpreted by the experiment: GNW, FOT, IIT, or HOT.",
+                        "description": "Theory supported or challenged by the findings: GNW, FOT, IIT, or HOT. ALWAYS use this (NOT driven_by_theory) for questions about supporting ('pro') or challenging ('challenges') a theory.",
                     },
                     "interpretation_relation": {
                         "type": "string",
                         "enum": ["pro", "challenges"],
-                        "description": "Whether the experiment supports ('pro') or challenges ('challenges') the theory.",
+                        "description": "Whether the experiment supports ('pro') or challenges ('challenges') theory_interpretation.",
+                    },
+                    "driven_by_theory": {
+                        "type": "string",
+                        "description": "Theory that motivated the study design in advance (GNW, FOT, IIT, or HOT). Do NOT pair with interpretation_relation; use theory_interpretation for support/challenge questions.",
                     },
                     "technique": {
                         "type": "string",
@@ -75,7 +75,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "type": "string",
                         "enum": ["Spatial Areas", "Temporal", "Frequency", "Miscellaneous"],
                     },
-                    "finding_type": {"type": "string", "description": "Exact FindingTag type from vocabulary (e.g. P3b, VAN, Frontal, Gamma)."},
+                    "finding_type": {"type": "string", "description": "Exact FindingTag type from vocabulary (e.g. P300, VAN, Frontal, Gamma)."},
                     "atlas_tag": {
                         "type": "string",
                         "description": "Exact AAL anatomical region tag from vocabulary (e.g. Insula, Precuneus, Precentral).",
@@ -145,7 +145,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "description": "Dimension to group by.",
                     },
                     "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "include_both_in_reporting": {"type": "boolean"},
+                    "include_both_in_reporting": {
+                        "type": "boolean",
+                        "description": "Only applies when is_reporting filter is set; for combined report/no_report website counts use find_experiments(is_reporting=..., include_both_in_reporting=True).",
+                    },
                     "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
                     "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
                     "theory_interpretation": {"type": "string"},
@@ -293,13 +296,13 @@ class ToolDispatcher:
         if len(dois) > 25:
             out["matching_dois"] = dois[:25]
             out["matching_dois_truncated"] = True
-        if len(preview) > 10:
-            out["experiments_preview"] = preview[:10]
+        if len(preview) > 5:
+            out["experiments_preview"] = preview[:5]
             out["preview_truncated"] = True
         if out.get("preview_truncated"):
             out["preview_note"] = (
-                f"Showing only {len(out['experiments_preview'])} of {out.get('experiment_count')} matching experiments. "
-                "Do NOT count or extrapolate subgroup totals (e.g. report vs no_report) from this preview; "
-                "call summarize_breakdown or compare_groups for exact subgroup counts."
+                f"Showing only {len(out['experiments_preview'])} sample rows out of {out.get('experiment_count')} matching experiments. "
+                "Do NOT count, estimate, or mention subgroup splits (e.g. X report / Y no-report) from this sample; "
+                "call summarize_breakdown or compare_groups if subgroup counts are needed."
             )
         return out
