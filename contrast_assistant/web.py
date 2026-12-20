@@ -23,6 +23,8 @@ from .query import ContrastDB
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ICON_PATH = ROOT_DIR / "assets" / "icon.svg"
+CONTRA_MARK_PATH = ROOT_DIR / "assets" / "contra_mark.png"
+CONTRAST_LOGO_PATH = ROOT_DIR / "assets" / "contrast_logo.png"
 DEFAULT_EVAL_REPORT = ROOT_DIR / "eval" / "results" / "latest.json"
 
 _TOOL_STATUS_COPY: dict[str, str] = {
@@ -63,6 +65,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Contra — ConTraSt Research Assistant</title>
+<link rel="icon" type="image/png" href="/assets/contra_mark.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
@@ -971,10 +974,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <div class="app-shell">
   <header class="topbar">
     <div class="brand-mini" onclick="resetChat()" title="Back to start">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="9.5" fill="#0f1117"/>
-        <path d="M12 2.5C15.8 5.2 15.8 18.8 12 21.5C17.2 21.5 21.5 17.2 21.5 12C21.5 6.8 17.2 2.5 12 2.5Z" fill="#ffffff"/>
-      </svg>
+      <img src="/assets/contra_mark.png" alt="Contra" style="height:26px;width:auto;display:block;" />
       <span>Contra</span>
     </div>
 
@@ -999,10 +999,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="landing-hero">
         <div class="contra-wordmark">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9.5" fill="#0f1117"/>
-            <path d="M12 2.5C15.8 5.2 15.8 18.8 12 21.5C17.2 21.5 21.5 17.2 21.5 12C21.5 6.8 17.2 2.5 12 2.5Z" fill="#ffffff"/>
-          </svg>
+          <img src="/assets/contra_mark.png" alt="Contra" style="height:38px;width:auto;display:block;" />
           <span>Contra</span>
         </div>
         <h1>Explore ConTraSt in plain language</h1>
@@ -1694,6 +1691,24 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 raw = ICON_PATH.read_bytes()
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/assets/contra_mark.png" and CONTRA_MARK_PATH.exists():
+                raw = CONTRA_MARK_PATH.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/assets/contrast_logo.png" and CONTRAST_LOGO_PATH.exists():
+                raw = CONTRAST_LOGO_PATH.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
