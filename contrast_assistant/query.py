@@ -504,6 +504,47 @@ class ContrastDB:
         exp_ids = [r["experiment_id"] for r in rows]
         dois = list(dict.fromkeys(r["doi"] for r in rows))
 
+        extra_fields: dict[str, Any] = {}
+        rep_val = filters_applied.get("is_reporting")
+        if rep_val in ("report", "no_report") and filters_applied.get("include_both_in_reporting") is False:
+            both_filters = {k: v for k, v in filters.items() if k not in ("is_reporting", "include_both_in_reporting")}
+            b_clauses, b_params, _, _ = self._build_experiment_filter_sql(is_reporting="both", **both_filters)
+            b_where = f"WHERE {' AND '.join(b_clauses)}" if b_clauses else ""
+            b_rows = self._conn.execute(
+                f"""
+                SELECT e.experiment_id, e.doi
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {b_where}
+                ORDER BY s.year DESC, e.experiment_id ASC
+                """,
+                b_params,
+            ).fetchall()
+            both_exp_ids = [r["experiment_id"] for r in b_rows]
+            both_dois = [r["doi"] for r in b_rows]
+            web_exp_cnt = len(exp_ids) + len(both_exp_ids)
+            web_paper_cnt = len(set(dois) | set(both_dois))
+            extra_fields = {
+                "matching_both_experiment_count": len(both_exp_ids),
+                "matching_both_experiment_ids": both_exp_ids,
+                "website_equivalent_experiment_count": web_exp_cnt,
+                "website_equivalent_paper_count": web_paper_cnt,
+            }
+            # Replace generic global '12 both' note with exact filter-specific count
+            boundary_notes = [n for n in boundary_notes if "double-count the 12 mixed-design" not in n]
+            if both_exp_ids:
+                boundary_notes.append(
+                    f"Strictly '{rep_val}'-only: {len(exp_ids)} experiments ({len(dois)} papers). "
+                    f"Under these same filters, {len(both_exp_ids)} additional mixed-design ('both') experiment(s) "
+                    f"also include a '{rep_val}' condition (experiment IDs: {both_exp_ids}), giving "
+                    f"{web_exp_cnt} experiments ({web_paper_cnt} papers) if matching the ConTraSt website toggle."
+                )
+            else:
+                boundary_notes.append(
+                    f"Strictly '{rep_val}'-only: {len(exp_ids)} experiments ({len(dois)} papers). "
+                    f"0 additional mixed-design ('both') experiments match these same filters."
+                )
+
         preview = [
             {
                 "experiment_id": r["experiment_id"],
@@ -522,6 +563,7 @@ class ContrastDB:
             "snapshot_date": self.snapshot_date,
             "paper_count": len(dois),
             "experiment_count": len(exp_ids),
+            **extra_fields,
             "filters_applied": filters_applied,
             "boundary_notes": boundary_notes,
             "matching_experiment_ids": exp_ids,

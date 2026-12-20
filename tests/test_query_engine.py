@@ -52,6 +52,18 @@ class TestContrastQueryEngine(unittest.TestCase):
         self.assertEqual(rep_with_both["experiment_count"], snap.REPORT_WITH_BOTH)
         self.assertEqual(no_rep_with_both["experiment_count"], snap.NO_REPORT_WITH_BOTH)
 
+        # Filter-specific matching 'both' count & website-equivalent total (e.g. Content + Faces + No-Report)
+        faces_nr = self.db.find_experiments(
+            is_reporting="no_report",
+            type_of_consciousness="content",
+            stimulus_category="Faces",
+        )
+        self.assertEqual(faces_nr["experiment_count"], 8)
+        self.assertEqual(faces_nr["matching_both_experiment_count"], 1)
+        self.assertEqual(faces_nr["matching_both_experiment_ids"], [1058])
+        self.assertEqual(faces_nr["website_equivalent_experiment_count"], 9)
+        self.assertEqual(faces_nr["website_equivalent_paper_count"], 9)
+
     def test_consciousness_and_theory_driven_breakdowns(self) -> None:
         c_break = self.db.summarize_breakdown("type_of_consciousness")
         c_map = {b["value"]: b["experiment_count"] for b in c_break["buckets"]}
