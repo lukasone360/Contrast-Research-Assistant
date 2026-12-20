@@ -628,6 +628,13 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
                 }
             else:
                 req_style = res.get("chart_style")
+                applied_f = res.get("filters_applied") or {}
+                sb_clean = db.get_parameter_sunburst(axis, website_both_mode=False, **applied_f).get("items") or []
+                sb_web = db.get_parameter_sunburst(axis, website_both_mode=True, **applied_f).get("items") or []
+                has_both_diff = (
+                    applied_f.get("is_reporting") in ("report", "no_report")
+                    or applied_f.get("type_of_consciousness") in ("content", "state")
+                )
                 default_pie = (req_style == "pie") or (
                     req_style is None and axis in ("is_reporting", "type_of_consciousness", "theory_driven") and len(items) <= 5
                 )
@@ -636,10 +643,31 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
                     "default_view": "pie" if default_pie else "bar",
                     "supports_pie": True,
                     "title": f"Distribution by {_AXIS_LABELS.get(axis, axis)}",
-                    "subtitle": _context_subtitle(res.get("filters_applied") or {}),
+                    "subtitle": _context_subtitle(applied_f),
                     "axis": axis,
                     "items": items[:15],
                 }
+                if sb_clean:
+                    chart["sunburst_items"] = sb_clean
+                    chart["sunburst_website_items"] = sb_web
+                    chart["has_sunburst"] = True
+                    if has_both_diff:
+                        chart["has_website_toggle"] = True
+                        web_f = dict(applied_f)
+                        if web_f.get("is_reporting") in ("report", "no_report"):
+                            web_f["include_both_in_reporting"] = True
+                        web_bd = db.summarize_breakdown(axis, limit=15, **web_f)
+                        chart["website_items"] = [
+                            {
+                                "label": _pretty_val(b["value"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else b["value"],
+                                "raw_value": b["value"],
+                                "experiments": b["experiment_count"],
+                                "papers": b["paper_count"],
+                                "percentage": b.get("percentage", 0.0),
+                                "highlighted": i == 0,
+                            }
+                            for i, b in enumerate(web_bd["buckets"])
+                        ]
                 if axis == "atlas_tag":
                     chart["lobe_items"] = _aggregate_lobes(items)
                     chart["has_lobe_toggle"] = True

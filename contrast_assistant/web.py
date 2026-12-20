@@ -1330,6 +1330,94 @@ function buildYearTrendSvg(items) {
 }
 
 const SERIES_COLORS = ["#4f46e5", "#10b981", "#f59e0b", "#f43f5e", "#0ea5e9", "#8b5cf6", "#64748b", "#ec4899"];
+const SUNBURST_INNER = ["#f3c6cc", "#e2b2df", "#c5b5e8", "#a9c3ef", "#9ad4e8", "#a9e5cf", "#e9d99a", "#f2c6a6"];
+const SUNBURST_OUTER = ["#f8dce0", "#edd0eb", "#dbd1f2", "#c8daf6", "#bfe5f2", "#c9f0e2", "#f2e8bf", "#f7ddca"];
+
+function _arcPath(cx, cy, r0, r1, a0, a1) {
+  const sweep = a1 - a0;
+  if (sweep >= Math.PI * 1.999) {
+    return `M ${cx} ${cy - r1} A ${r1} ${r1} 0 1 1 ${cx - 0.01} ${cy - r1} Z M ${cx} ${cy - r0} A ${r0} ${r0} 0 1 0 ${cx - 0.01} ${cy - r0} Z`;
+  }
+  const large = sweep > Math.PI ? 1 : 0;
+  const x0o = cx + r1 * Math.cos(a0), y0o = cy + r1 * Math.sin(a0);
+  const x1o = cx + r1 * Math.cos(a1), y1o = cy + r1 * Math.sin(a1);
+  const x1i = cx + r0 * Math.cos(a1), y1i = cy + r0 * Math.sin(a1);
+  const x0i = cx + r0 * Math.cos(a0), y0i = cy + r0 * Math.sin(a0);
+  return `M ${x0o.toFixed(1)} ${y0o.toFixed(1)} A ${r1} ${r1} 0 ${large} 1 ${x1o.toFixed(1)} ${y1o.toFixed(1)} L ${x1i.toFixed(1)} ${y1i.toFixed(1)} A ${r0} ${r0} 0 ${large} 0 ${x0i.toFixed(1)} ${y0i.toFixed(1)} Z`;
+}
+
+function buildSunburstSvg(sbItems) {
+  const top = sbItems.slice(0, 8);
+  const total = top.reduce((acc, p) => acc + p.total, 0) || 1;
+  const cx = 195, cy = 185, rCenter = 20, rInner = 112, rOuter = 166;
+  let angle = -Math.PI / 2;
+  const parts = [];
+  const legendRows = [];
+
+  top.forEach((parent, pIdx) => {
+    const pFrac = parent.total / total;
+    const pSweep = Math.max(0.02, pFrac * Math.PI * 2);
+    const pa0 = angle, pa1 = angle + pSweep;
+    angle = pa1;
+    const cIn = SUNBURST_INNER[pIdx % SUNBURST_INNER.length];
+    const cOut = SUNBURST_OUTER[pIdx % SUNBURST_OUTER.length];
+
+    // Inner ring wedge (parameter level, e.g. fMRI, EEG)
+    parts.push(
+      `<path class="bar-rect" d="${_arcPath(cx, cy, rCenter, rInner, pa0, pa1)}" fill="${cIn}" stroke="#ffffff" stroke-width="1.3">` +
+      `<title>${escapeHtml(parent.label)}: ${parent.total} theory-coded experiments</title></path>`
+    );
+
+    if (pSweep >= 0.22) {
+      const midA = (pa0 + pa1) / 2;
+      const rTxt = rCenter + (rInner - rCenter) * 0.56;
+      const tx = cx + rTxt * Math.cos(midA), ty = cy + rTxt * Math.sin(midA);
+      const shortLbl = parent.label.length > 15 ? parent.label.slice(0, 14) + "…" : parent.label;
+      parts.push(
+        `<text x="${tx.toFixed(1)}" y="${(ty + 4).toFixed(1)}" text-anchor="middle" font-size="${pSweep > 0.6 ? 13 : 10.5}" font-weight="600" fill="#1e293b" pointer-events="none">${escapeHtml(shortLbl)}</text>`
+      );
+    }
+
+    // Outer ring wedges (theory combinations per parameter level)
+    let cAngle = pa0;
+    (parent.children || []).forEach(child => {
+      const cSweep = (child.experiments / parent.total) * pSweep;
+      const ca0 = cAngle, ca1 = cAngle + cSweep;
+      cAngle = ca1;
+      parts.push(
+        `<path class="bar-rect" d="${_arcPath(cx, cy, rInner + 1.5, rOuter, ca0, ca1)}" fill="${cOut}" stroke="#ffffff" stroke-width="1.1">` +
+        `<title>${escapeHtml(parent.label)} → ${escapeHtml(child.theory_combo)}: ${child.experiments} exp (${child.papers} papers)</title></path>`
+      );
+      if (cSweep >= 0.16) {
+        const midC = (ca0 + ca1) / 2;
+        const rCTxt = rInner + (rOuter - rInner) * 0.52;
+        const tx = cx + rCTxt * Math.cos(midC), ty = cy + rCTxt * Math.sin(midC);
+        const comboShort = child.theory_combo.length > 11 ? child.theory_combo.slice(0, 10) + "…" : child.theory_combo;
+        parts.push(
+          `<text x="${tx.toFixed(1)}" y="${(ty - 1).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#334155" pointer-events="none">${escapeHtml(comboShort)}</text>` +
+          `<text x="${tx.toFixed(1)}" y="${(ty + 10).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="500" fill="#475569" pointer-events="none">${child.experiments}</text>`
+        );
+      }
+    });
+
+    const ly = 26 + pIdx * 36;
+    const topCombos = (parent.children || []).slice(0, 3).map(c => `${c.theory_combo} ${c.experiments}`).join(" · ");
+    legendRows.push(
+      `<g transform="translate(384, ${ly})">
+        <rect x="0" y="2" width="12" height="12" rx="3.5" fill="${cIn}" stroke="rgba(15,17,23,0.12)"/>
+        <text x="19" y="12" font-size="12.5" font-weight="600" fill="#0f1117">${escapeHtml(parent.label)} (${parent.total})</text>
+        <text x="19" y="26" font-size="11" fill="#64748b">${escapeHtml(topCombos)}</text>
+      </g>`
+    );
+  });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 640 370">
+      ${parts.join("")}
+      <circle cx="${cx}" cy="${cy}" r="${rCenter - 1}" fill="#ffffff"/>
+      ${legendRows.join("")}
+    </svg>`;
+}
 
 function buildPieSvg(items) {
   const top = items.slice(0, 8);
@@ -1404,8 +1492,9 @@ function buildTheoryMatrixSvg(chart, pctMode) {
         ? Math.max(2, (b.experiments / sumExp) * barMaxW)
         : Math.max(2, (b.experiments / maxTot) * barMaxW);
       const rect = `<rect class="bar-rect" x="${x.toFixed(1)}" y="${y + 4}" width="${w.toFixed(1)}" height="22" rx="4" fill="${SERIES_COLORS[cIdx % SERIES_COLORS.length]}" fill-opacity="0.88" stroke="#fff" stroke-width="1"><title>${escapeHtml(th.theory)} · ${escapeHtml(b.category)}: ${b.experiments} exp (${b.percentage}%)</title></rect>`;
+      const sharePct = Math.round((b.experiments / sumExp) * 100);
       const lbl = w >= 38
-        ? `<text x="${(x + w / 2).toFixed(1)}" y="${y + 19}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fff">${pctMode ? Math.round(b.percentage) + "%" : b.experiments}</text>`
+        ? `<text x="${(x + w / 2).toFixed(1)}" y="${y + 19}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fff">${pctMode ? sharePct + "%" : b.experiments}</text>`
         : "";
       x += w;
       return rect + lbl;
@@ -1574,9 +1663,10 @@ function renderChartCard(chart) {
       </label>`);
   }
   if (chart.type === "bar" && chart.supports_pie) {
+    const pieLabel = chart.has_sunburst ? "Sunburst pie" : "Pie chart";
     controls.push(`
       <label class="switch-wrap" onclick="toggleChartOpt('${cid}', 'pieMode')">
-        <span>Pie chart</span>
+        <span>${pieLabel}</span>
         <span class="switch-track ${initView === 'pie' ? 'on' : ''}" id="${cid}_pieMode"><span class="switch-knob"></span></span>
       </label>`);
   }
@@ -1620,6 +1710,10 @@ function renderChartCard(chart) {
 function renderChartBodyHtml(entry) {
   const c = entry.chart;
   if (c.type === "bar") {
+    if (entry.pieMode && c.has_sunburst && !entry.lobeMode) {
+      const sb = (entry.websiteMode && c.sunburst_website_items) ? c.sunburst_website_items : c.sunburst_items;
+      return buildSunburstSvg(sb);
+    }
     let items = c.items;
     if (entry.lobeMode && c.lobe_items) items = c.lobe_items;
     else if (entry.websiteMode && c.website_items) items = c.website_items;

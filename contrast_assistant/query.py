@@ -878,6 +878,27 @@ class ContrastDB:
                 "find_experiments(is_reporting='no_report', include_both_in_reporting=True)."
             )
 
+        # Replace generic global '12 both' note with exact filter-specific matching 'both' count
+        rep_val = filters_applied.get("is_reporting")
+        if rep_val in ("report", "no_report") and filters_applied.get("include_both_in_reporting") is False:
+            both_filters = {k: v for k, v in filters.items() if k not in ("is_reporting", "include_both_in_reporting")}
+            b_clauses, b_params, _, _ = self._build_experiment_filter_sql(is_reporting="both", **both_filters)
+            b_where = f"WHERE {' AND '.join(b_clauses)}" if b_clauses else ""
+            b_cnt = self._conn.execute(
+                f"SELECT COUNT(DISTINCT e.experiment_id) FROM experiments e JOIN studies s ON s.doi = e.doi {b_where}",
+                b_params,
+            ).fetchone()[0]
+            boundary_notes = [n for n in boundary_notes if "double-count the 12 mixed-design" not in n]
+            if b_cnt > 0:
+                boundary_notes.append(
+                    f"Strictly '{rep_val}'-only ({tot['exp_cnt']} experiments). {b_cnt} additional mixed-design ('both') "
+                    f"experiment(s) also match these filters."
+                )
+            else:
+                boundary_notes.append(
+                    f"Strictly '{rep_val}'-only ({tot['exp_cnt']} experiments). 0 mixed-design ('both') experiments match these filters."
+                )
+
         tot_exp = tot["exp_cnt"] or 0
         out: dict[str, Any] = {
             "snapshot_date": self.snapshot_date,
@@ -1355,6 +1376,136 @@ class ContrastDB:
             limit=limit,
             filters=filters,
         )
+
+    def get_parameter_sunburst(
+        self,
+        parameter: str,
+        *,
+        website_both_mode: bool = False,
+        interpretation_relation: str = "pro",
+        limit: int = 12,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Exact 2-ring ConTraSt 'Parameters Distribution Pie' sunburst: inner=parameter, outer=theory combinations."""
+        if parameter not in self.GROUP_BY_FIELDS or parameter in ("year", "theory_interpretation"):
+            return {"parameter": parameter, "items": []}
+
+        # Replicate ConTraSt website toggle semantics when website_both_mode=True
+        eff_filters = dict(filters)
+        if website_both_mode:
+            if eff_filters.get("is_reporting") in ("report", "no_report"):
+                eff_filters["include_both_in_reporting"] = True
+        toc_both_mode = website_both_mode and eff_filters.get("type_of_consciousness") in ("content", "state")
+        toc_target = eff_filters.pop("type_of_consciousness", None) if toc_both_mode else None
+
+        clauses, params, filters_applied, _ = self._build_experiment_filter_sql(**eff_filters)
+        if toc_both_mode and toc_target:
+            clauses.append("e.type_of_consciousness IN (?, 'both')")
+            params.append(toc_target)
+            filters_applied["type_of_consciousness"] = toc_target
+
+        join_sql = ""
+        param_expr = ""
+        extra_clauses: list[str] = []
+        if parameter in ("is_reporting", "type_of_consciousness", "theory_driven", "type_of_experiment"):
+            param_expr = f"e.{parameter}"
+        elif parameter == "journal":
+            param_expr = "s.journal"
+        elif parameter == "technique":
+            join_sql = "JOIN experiment_techniques g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.technique"
+        elif parameter == "paradigm_family":
+            join_sql = "JOIN experiment_paradigms g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.paradigm_family"
+        elif parameter == "paradigm":
+            join_sql = "JOIN experiment_paradigms g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.paradigm"
+        elif parameter == "stimulus_category":
+            join_sql = "JOIN experiment_stimuli g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.category"
+        elif parameter == "stimulus_modality":
+            join_sql = "JOIN experiment_stimuli g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.modality"
+            extra_clauses.append("g.modality IS NOT NULL AND g.modality != ''")
+        elif parameter == "finding_family":
+            join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.family"
+        elif parameter == "finding_type":
+            join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.tag_type"
+        elif parameter == "atlas_tag":
+            join_sql = "JOIN finding_tag_atlas_tags g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.atlas_tag"
+            if filters.get("is_ncc") is True or filters_applied.get("atlas_scope") == "ncc_only":
+                extra_clauses.append("g.is_ncc = 1")
+        elif parameter == "task":
+            join_sql = "JOIN experiment_tasks g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.task"
+        elif parameter == "measure_type":
+            join_sql = "JOIN experiment_measures g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.measure_type"
+        elif parameter == "country":
+            join_sql = "JOIN study_countries g ON g.doi = s.doi"
+            param_expr = "g.country"
+        elif parameter == "sample_type":
+            join_sql = "JOIN experiment_samples g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.sample_type"
+        elif parameter == "driven_by_theory":
+            join_sql = "JOIN experiment_driven_theories g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.theory_code"
+        else:
+            return {"parameter": parameter, "items": []}
+
+        rel = self._validate_vocab("interpretation_relation", interpretation_relation, "interpretation_relations")
+        all_clauses = clauses + extra_clauses
+        where_sql = f"WHERE {' AND '.join(all_clauses)}" if all_clauses else ""
+
+        rows = self._conn.execute(
+            f"""
+            SELECT {param_expr} AS pval,
+                   (SELECT GROUP_CONCAT(tc, ' & ') FROM (
+                       SELECT DISTINCT CASE WHEN ei.theory_code = 'GNW' THEN 'GWT' ELSE ei.theory_code END AS tc
+                       FROM experiment_interpretations ei
+                       WHERE ei.experiment_id = e.experiment_id AND ei.relation = ?
+                       ORDER BY tc
+                   )) AS combo,
+                   COUNT(DISTINCT e.experiment_id) AS exp_cnt,
+                   COUNT(DISTINCT e.doi) AS paper_cnt
+            FROM experiments e
+            JOIN studies s ON s.doi = e.doi
+            {join_sql}
+            {where_sql}
+            GROUP BY pval, combo
+            HAVING combo IS NOT NULL
+            ORDER BY pval ASC, exp_cnt DESC
+            """,
+            [rel, *params],
+        ).fetchall()
+
+        by_param: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            pv = str(r["pval"])
+            by_param.setdefault(pv, []).append(
+                {
+                    "theory_combo": str(r["combo"]),
+                    "experiments": int(r["exp_cnt"]),
+                    "papers": int(r["paper_cnt"]),
+                }
+            )
+
+        items = [
+            {
+                "label": pv,
+                "total": sum(c["experiments"] for c in combos),
+                "children": sorted(combos, key=lambda x: (-x["experiments"], x["theory_combo"])),
+            }
+            for pv, combos in sorted(by_param.items(), key=lambda kv: (-sum(c["experiments"] for c in kv[1]), kv[0]))[:limit]
+        ]
+        return {
+            "parameter": parameter,
+            "website_both_mode": website_both_mode,
+            "items": items,
+        }
 
     def list_excluded_studies(self, search: str | None = None) -> dict[str, Any]:
         """Return studies recorded in ConTraSt's public excluded_studies endpoint."""

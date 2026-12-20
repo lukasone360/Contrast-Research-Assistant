@@ -208,10 +208,22 @@ class TestContrastQueryEngine(unittest.TestCase):
         self.assertEqual(fr_map["Alpha"]["experiment_count"], 65)
         self.assertEqual(fr_map["Gamma"]["experiment_count"], 48)
 
-        # 6. Percentages on summarize_breakdown
+        # 6. Percentages on summarize_breakdown & 2-ring Sunburst exact website parity
         rep_bd = self.db.summarize_breakdown("is_reporting", chart_style="pie")
         self.assertEqual(rep_bd["chart_style"], "pie")
         self.assertAlmostEqual(sum(b["percentage"] for b in rep_bd["buckets"]), 100.0, delta=0.3)
+
+        sb = self.db.get_parameter_sunburst(
+            "technique",
+            website_both_mode=True,
+            type_of_consciousness="content",
+            is_reporting="no_report",
+        )
+        by_tech = {it["label"]: {c["theory_combo"]: c["experiments"] for c in it["children"]} for it in sb["items"]}
+        self.assertEqual(by_tech["fMRI"]["GWT"], 16)
+        self.assertEqual(by_tech["fMRI"]["FOT"], 8)
+        self.assertEqual(by_tech["fMRI"]["IIT"], 4)
+        self.assertEqual(by_tech["Intracranial EEG"]["GWT"], 6)
 
 
 if __name__ == "__main__":
