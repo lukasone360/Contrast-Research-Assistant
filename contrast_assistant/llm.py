@@ -252,7 +252,7 @@ class GeminiClient:
         text_chunks: list[str] = []
         tool_calls: list[ToolCall] = []
         for idx, part in enumerate(cand.get("parts", [])):
-            if "text" in part:
+            if "text" in part and not part.get("thought"):
                 text_chunks.append(part["text"])
             elif "functionCall" in part:
                 fc = part["functionCall"]

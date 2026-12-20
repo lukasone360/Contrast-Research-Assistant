@@ -601,10 +601,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
     gap: 10px;
   }
   .hero-lead {
-    font-size: 22px;
-    font-weight: 600;
-    line-height: 1.38;
-    letter-spacing: -0.025em;
+    font-size: 20.5px;
+    font-weight: 500;
+    line-height: 1.42;
+    letter-spacing: -0.022em;
+    color: #2b303c;
+  }
+  .hero-lead strong {
+    font-weight: 700;
     color: var(--ink);
   }
   .hero-num {
@@ -1187,65 +1191,53 @@ function renderMarkdown(md) {
   return out.join("\n");
 }
 
-function renderHeroCard(hero) {
-  if (!hero) return "";
-  const tagsHtml = (hero.tags || []).map(t =>
+function splitHeadlineAndBody(answer) {
+  const raw = (answer || "").trim();
+  if (!raw) return { headline: "", body: "" };
+  const lines = raw.split("\n");
+  let firstIdx = lines.findIndex(l => l.trim().length > 0);
+  if (firstIdx === -1) return { headline: "", body: "" };
+  const firstLine = lines[firstIdx].trim().replace(/^#{1,3}\s+/, "");
+  const rest = lines.slice(firstIdx + 1).join("\n").trim();
+  return { headline: firstLine, body: rest };
+}
+
+function renderInlineMarkdown(text) {
+  let html = escapeHtml(text || "");
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  html = html.replace(/(^|[\s(>])(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)/g, '$1<a href="https://doi.org/$2" target="_blank" rel="noopener">$2</a>');
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return html;
+}
+
+function renderHeroCard(hero, headlineText) {
+  const tags = (hero && hero.tags) || [];
+  const tagsHtml = tags.map(t =>
     `<span class="sem-tag ${escapeHtml(t.tone)}"><span class="sem-k">${escapeHtml(t.key)}:</span> ${escapeHtml(t.value)}</span>`
   ).join("");
+  const bothHtml = (hero && hero.both_note)
+    ? `<div class="hero-both-note"><span>◆</span><span>${escapeHtml(hero.both_note)}</span></div>`
+    : "";
 
-  if (hero.kind === "count") {
-    const unit = hero.custom_unit
-      ? `<span class="hero-num">${hero.experiment_count}</span> ${escapeHtml(hero.custom_unit)}`
-      : `<span class="hero-num">${hero.experiment_count}</span> experiment${hero.experiment_count === 1 ? "" : "s"} <span class="hero-sep">across</span> <span class="hero-num">${hero.paper_count}</span> paper${hero.paper_count === 1 ? "" : "s"}`;
-    const bothHtml = hero.both_note
-      ? `<div class="hero-both-note"><span>◆</span><span>${escapeHtml(hero.both_note)}</span></div>`
-      : "";
+  // Primary path: use the model's own direct 1-line headline so it always matches the user's exact question
+  if (headlineText) {
     return `
       <div class="hero-card">
-        <div class="hero-lead">${unit}</div>
+        <div class="hero-lead">${renderInlineMarkdown(headlineText)}</div>
         ${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}
         ${bothHtml}
       </div>`;
   }
 
-  if (hero.kind === "comparison") {
-    const stats = (hero.stats || []).map(s =>
-      `<div class="mini-stat"><strong>${escapeHtml(s.label)}</strong><span>${escapeHtml(s.value)}</span></div>`
-    ).join("");
-    return `
-      <div class="hero-card">
-        <div class="hero-lead">${escapeHtml(hero.headline)}</div>
-        <div class="hero-stats-row">${stats}</div>
-      </div>`;
-  }
-
-  if (hero.kind === "breakdown") {
-    const stats = (hero.stats || []).map(s =>
-      `<div class="mini-stat"><strong>${escapeHtml(s.label)}</strong><span>${escapeHtml(s.value)}</span></div>`
-    ).join("");
-    return `
-      <div class="hero-card">
-        <div class="hero-lead">
-          <span class="hero-num">${hero.top_count}</span> ${escapeHtml(hero.top_bucket)}
-          <span class="hero-sep">·</span>
-          <span style="font-size:17px;font-weight:500;color:var(--muted);">${hero.experiment_count} total experiments (${hero.paper_count} papers)</span>
-        </div>
-        ${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}
-        <div class="hero-stats-row">${stats}</div>
-      </div>`;
-  }
-
-  if (hero.kind === "study") {
-    return `
-      <div class="hero-card">
-        <div class="hero-lead">
-          <span class="hero-num">${hero.experiment_count}</span> coded experiment${hero.experiment_count === 1 ? "" : "s"}
-          <span class="hero-sep">in</span>
-          <a href="https://doi.org/${encodeURIComponent(hero.doi)}" target="_blank" style="color:var(--ink);text-decoration-color:rgba(15,17,23,0.28);">${escapeHtml(hero.doi)}</a>
-        </div>
-        <div style="font-size:14px;color:var(--ink-2);">${escapeHtml(hero.title)}</div>
-        ${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}
-      </div>`;
+  // Fallback only if headlineText is empty
+  if (!hero) return "";
+  if (hero.kind === "count") {
+    const unit = hero.custom_unit
+      ? `<span class="hero-num">${hero.experiment_count}</span> ${escapeHtml(hero.custom_unit)}`
+      : `<span class="hero-num">${hero.experiment_count}</span> experiment${hero.experiment_count === 1 ? "" : "s"} <span class="hero-sep">across</span> <span class="hero-num">${hero.paper_count}</span> paper${hero.paper_count === 1 ? "" : "s"}`;
+    return `<div class="hero-card"><div class="hero-lead">${unit}</div>${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}${bothHtml}</div>`;
   }
   return "";
 }
@@ -2329,9 +2321,10 @@ async function sendMessage() {
           thinking.remove();
           const wrap = document.createElement("div");
           wrap.className = "msg assistant";
-          const heroHtml = renderHeroCard(payload.hero);
+          const { headline, body } = splitHeadlineAndBody(payload.answer);
+          const heroHtml = renderHeroCard(payload.hero, headline);
           const chartHtml = renderChartCard(payload.chart);
-          const proseHtml = payload.answer ? `<div class="prose-card">${renderMarkdown(payload.answer)}</div>` : "";
+          const proseHtml = body ? `<div class="prose-card">${renderMarkdown(body)}</div>` : "";
           const evHtml = renderEvidenceAccordion(payload.tool_traces, payload.elapsed_s);
           wrap.innerHTML = `<div class="assistant-stack">${heroHtml}${chartHtml}${proseHtml}${evHtml}</div>`;
           box.appendChild(wrap);
