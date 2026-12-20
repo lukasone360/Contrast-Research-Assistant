@@ -56,8 +56,14 @@ class ContrastDB:
         "theory_interpretation",
         "driven_by_theory",
         "paradigm_family",
+        "paradigm",
+        "stimulus_category",
+        "stimulus_modality",
         "finding_family",
+        "finding_type",
         "atlas_tag",
+        "task",
+        "measure_type",
         "journal",
         "country",
         "sample_type",
@@ -794,13 +800,40 @@ class ContrastDB:
             join_sql = "JOIN experiment_paradigms g ON g.experiment_id = e.experiment_id"
             group_expr = "g.paradigm_family"
             multi_valued = True
+        elif group_by == "paradigm":
+            join_sql = "JOIN experiment_paradigms g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.paradigm"
+            multi_valued = True
+        elif group_by == "stimulus_category":
+            join_sql = "JOIN experiment_stimuli g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.category"
+            multi_valued = True
+        elif group_by == "stimulus_modality":
+            join_sql = "JOIN experiment_stimuli g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.modality"
+            extra_clauses.append("g.modality IS NOT NULL AND g.modality != ''")
+            multi_valued = True
         elif group_by == "finding_family":
             join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
             group_expr = "g.family"
             multi_valued = True
+        elif group_by == "finding_type":
+            join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.tag_type"
+            multi_valued = True
         elif group_by == "atlas_tag":
             join_sql = "JOIN finding_tag_atlas_tags g ON g.experiment_id = e.experiment_id"
             group_expr = "g.atlas_tag"
+            if filters.get("is_ncc") is True or filters_applied.get("atlas_scope") == "ncc_only":
+                extra_clauses.append("g.is_ncc = 1")
+            multi_valued = True
+        elif group_by == "task":
+            join_sql = "JOIN experiment_tasks g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.task"
+            multi_valued = True
+        elif group_by == "measure_type":
+            join_sql = "JOIN experiment_measures g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.measure_type"
             multi_valued = True
         elif group_by == "country":
             join_sql = "JOIN study_countries g ON g.doi = s.doi"

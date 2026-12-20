@@ -50,7 +50,7 @@ class BenchmarkCase:
     check_tool: Callable[[list[AssistantTurn]], tuple[bool, str]]
     expected_prose_numbers: list[int]
     check_judgment: Callable[[list[AssistantTurn], str], tuple[bool, str]]
-    require_snapshot_date: bool = True
+    require_snapshot_date: bool = False
     allow_ungrounded_numbers: tuple[int, ...] = ()
 
 
@@ -124,7 +124,7 @@ _REPORTING_SUBGROUP_RE = re.compile(
 def _check_prose_faithfulness(
     turns: list[AssistantTurn],
     snapshot_date: str,
-    require_snapshot_date: bool = True,
+    require_snapshot_date: bool = False,
     allow_ungrounded: tuple[int, ...] = (),
 ) -> tuple[bool, str]:
     if any(not t.answer.strip() for t in turns):
@@ -181,7 +181,7 @@ def _check_prose_faithfulness(
 
     if issues:
         return False, "; ".join(issues)
-    return True, "all prose counts grounded & snapshot cited"
+    return True, "all prose counts grounded"
 
 
 # ---- Tool checks ----

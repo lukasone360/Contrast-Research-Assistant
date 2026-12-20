@@ -25,6 +25,7 @@ from contrast_assistant import (
     ToolDispatcher,
     build_system_prompt,
 )
+from contrast_assistant.charts import build_visual_payload
 from contrast_assistant.web import WebAppState, make_handler
 from eval.benchmark import _check_prose_faithfulness, _make_mock_client, run_benchmark
 from eval.smoke_test import _make_mock_client_for_case, run_smoke_suite
@@ -190,7 +191,9 @@ class TestResearchAssistantLoop(unittest.TestCase):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
                 self.assertEqual(r.status, 200)
-                self.assertIn(b"ConTraSt Research Assistant", r.read())
+                body = r.read()
+                self.assertIn(b"Contra", body)
+                self.assertIn(b"IBM Plex Sans", body)
 
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/info") as r:
                 info = json.loads(r.read().decode("utf-8"))
@@ -207,7 +210,22 @@ class TestResearchAssistantLoop(unittest.TestCase):
                 sse = r.read().decode("utf-8")
                 self.assertIn("event: tool", sse)
                 self.assertIn("event: answer", sse)
+                self.assertIn('"hero":', sse)
+                self.assertIn('"chart":', sse)
                 self.assertIn("21 experiments", sse)
+
+            # Verify chart builder produces both clean (8) and website-toggle (9) bars for Faces+Content+No-Report
+            disp = ToolDispatcher(self.db)
+            args = {"stimulus_category": "Faces", "type_of_consciousness": "content", "is_reporting": "no_report"}
+            res, err = disp.execute("find_experiments", args)
+            from contrast_assistant import ToolTrace
+            vis = build_visual_payload(self.db, [ToolTrace("find_experiments", args, res, err)])
+            self.assertEqual(vis["hero"]["experiment_count"], 8)
+            self.assertTrue(vis["chart"]["has_website_toggle"])
+            hl_clean = [i for i in vis["chart"]["items"] if i["highlighted"]][0]
+            hl_web = [i for i in vis["chart"]["website_items"] if i["highlighted"]][0]
+            self.assertEqual(hl_clean["experiments"], 8)
+            self.assertEqual(hl_web["experiments"], 9)
 
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/transcript?session_id=t1") as r:
                 tr = json.loads(r.read().decode("utf-8"))

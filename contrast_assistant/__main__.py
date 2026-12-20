@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 from .assistant import ResearchAssistant
 from .llm import create_client
@@ -70,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
     p_web.add_argument("--open", action="store_true", dest="open_browser", help="Open browser automatically")
+    p_web.add_argument("--reload", action="store_true", help="Auto-restart server when contrast_assistant/*.py changes")
 
     args = parser.parse_args(argv)
 
@@ -141,6 +146,40 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Saved transcript to {args.save_transcript}")
                 return 0
             elif args.cmd == "web":
+                if args.reload and not os.environ.get("CONTRA_RELOAD_CHILD"):
+                    pkg_dir = Path(__file__).resolve().parent
+                    child_argv = [sys.executable, "-m", "contrast_assistant"] + [
+                        a for a in (argv if argv is not None else sys.argv[1:]) if a != "--reload"
+                    ]
+                    env = {**os.environ, "CONTRA_RELOAD_CHILD": "1"}
+
+                    def _snapshot_mtimes() -> dict[str, float]:
+                        return {str(p): p.stat().st_mtime for p in pkg_dir.glob("*.py")}
+
+                    last_mtimes = _snapshot_mtimes()
+                    print("Auto-reload enabled (watching contrast_assistant/*.py)...", flush=True)
+                    proc = subprocess.Popen(child_argv, env=env)
+                    try:
+                        while True:
+                            time.sleep(0.75)
+                            cur = _snapshot_mtimes()
+                            if cur != last_mtimes:
+                                print("\nCode changed — reloading Contra web server...", flush=True)
+                                last_mtimes = cur
+                                proc.terminate()
+                                try:
+                                    proc.wait(timeout=5)
+                                except subprocess.TimeoutExpired:
+                                    proc.kill()
+                                # Don't re-open a new browser tab on reload
+                                reload_argv = [a for a in child_argv if a != "--open"]
+                                proc = subprocess.Popen(reload_argv, env=env)
+                            elif proc.poll() is not None:
+                                return proc.returncode
+                    except KeyboardInterrupt:
+                        proc.terminate()
+                        proc.wait(timeout=5)
+                        return 0
                 try:
                     llm = create_client(args.provider, model=args.model, base_url=args.base_url)
                 except ValueError as exc:

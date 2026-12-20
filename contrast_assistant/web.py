@@ -1,7 +1,7 @@
-"""Lightweight, zero-dependency local demo web UI for the ConTraSt Research Assistant.
+"""Contra — Dia-inspired, zero-dependency local demo web UI for the ConTraSt Research Assistant.
 
 Start via:
-    python3 -m contrast_assistant web --provider ollama --model ministral-3:8b
+    python3 -m contrast_assistant web --provider ollama --model ministral-3:8b --open
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .assistant import ResearchAssistant, ToolTrace
+from .charts import build_visual_payload
 from .llm import LLMClient
 from .query import ContrastDB
 
@@ -24,26 +25,36 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 ICON_PATH = ROOT_DIR / "assets" / "icon.svg"
 DEFAULT_EVAL_REPORT = ROOT_DIR / "eval" / "results" / "latest.json"
 
+_TOOL_STATUS_COPY: dict[str, str] = {
+    "find_experiments": "Going over matching experiments…",
+    "summarize_breakdown": "Comparing groups across ConTraSt…",
+    "compare_groups": "Weighing evidence across theories…",
+    "get_study_details": "Inspecting the paper's experiments…",
+    "get_experiment_details": "Reading experiment coding details…",
+    "list_vocabulary": "Checking ConTraSt's controlled vocabulary…",
+    "list_excluded_studies": "Reviewing excluded studies…",
+}
+
 
 def _summarize_trace(trace: ToolTrace) -> str:
     res = trace.result
     if trace.is_error:
-        return f"Error: {res.get('error', 'failed')}"
+        return f"Retry needed ({res.get('error', 'error')})"
     if "experiment_count" in res and "paper_count" in res:
         return f"{res['experiment_count']} experiments · {res['paper_count']} papers"
     if "total_experiment_count" in res and "buckets" in res:
-        return f"{len(res['buckets'])} buckets ({res['total_experiment_count']} exp / {res['total_paper_count']} papers)"
+        return f"{len(res['buckets'])} groups ({res['total_experiment_count']} exp / {res['total_paper_count']} papers)"
     if "comparison" in res:
-        return f"{len(res['comparison'])} groups compared"
+        return f"{len(res['comparison'])} theories compared"
     if "doi" in res and "experiment_count" in res:
         return f"DOI {res['doi']} ({res['experiment_count']} experiments)"
     if "experiment_id" in res:
         return f"Experiment #{res['experiment_id']}"
     if "returned" in res and "category" in res:
-        return f"{res['returned']} vocabulary values in {res['category']}"
+        return f"{res['returned']} terms in {res['category']}"
     if "excluded_studies" in res:
         return f"{res.get('count', len(res['excluded_studies']))} excluded studies"
-    return "OK"
+    return "Done"
 
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -51,437 +62,1040 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>ConTraSt Research Assistant</title>
+<title>Contra — ConTraSt Research Assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --bg: #f8fafc;
-    --surface: #ffffff;
-    --surface-2: #f1f5f9;
-    --border: #e2e8f0;
-    --text: #0f172a;
-    --muted: #475569;
-    --accent: #3730a3;
-    --accent-soft: #eef2ff;
-    --ok: #15803d;
-    --ok-bg: #dcfce7;
-    --warn: #b45309;
-    --warn-bg: #fef3c7;
-    --err: #b91c1c;
-    --err-bg: #fee2e2;
-    --radius: 12px;
-    --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --ink: #0f1117;
+    --ink-2: #3b404d;
+    --muted: #6c7280;
+    --muted-2: #989fab;
+    --surface: rgba(255, 255, 255, 0.9);
+    --surface-solid: #ffffff;
+    --surface-soft: rgba(248, 249, 252, 0.85);
+    --border-a: rgba(15, 17, 23, 0.08);
+    --border-a-strong: rgba(15, 17, 23, 0.14);
+    --shadow-sm: 0 1px 2px rgba(15, 17, 23, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --shadow-md: 0 1px 2px rgba(15, 17, 23, 0.04), 0 8px 24px -6px rgba(15, 17, 23, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-lg: 0 1px 2px rgba(15, 17, 23, 0.05), 0 12px 32px -8px rgba(15, 17, 23, 0.10), 0 28px 64px -20px rgba(15, 17, 23, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   }
-  * { box-sizing: border-box; }
-  body {
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+    font-family: var(--font);
+  }
+
+  html, body {
     margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-    background: var(--bg);
-    color: var(--text);
+    padding: 0;
+    height: 100%;
+    color: var(--ink);
+    background: #ffffff;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  /* Dia-inspired luminous white canvas with dreamy pastel perimeter aurora */
+  .aurora-bg {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(60% 42% at 6% 4%, rgba(196, 188, 248, 0.44) 0%, rgba(210, 224, 255, 0.22) 38%, transparent 72%),
+      radial-gradient(56% 40% at 94% 5%, rgba(196, 206, 255, 0.42) 0%, rgba(226, 204, 252, 0.20) 40%, transparent 72%),
+      radial-gradient(62% 38% at 14% 100%, rgba(255, 166, 182, 0.50) 0%, rgba(255, 212, 186, 0.28) 44%, transparent 74%),
+      radial-gradient(64% 38% at 88% 100%, rgba(255, 158, 178, 0.46) 0%, rgba(255, 208, 178, 0.26) 44%, transparent 74%),
+      radial-gradient(70% 34% at 50% 96%, rgba(255, 234, 210, 0.42) 0%, transparent 70%),
+      #ffffff;
+    transition: opacity 0.6s var(--ease-out);
+  }
+  body.has-messages .aurora-bg {
+    opacity: 0.58;
+  }
+
+  .app-shell {
+    position: relative;
+    z-index: 1;
     height: 100vh;
     display: flex;
     flex-direction: column;
   }
-  header {
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-    padding: 12px 20px;
+
+  /* Minimal floating top bar */
+  header.topbar {
+    height: 60px;
+    padding: 0 22px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+    gap: 14px;
+    flex-shrink: 0;
   }
-  .brand {
-    display: flex;
+  .brand-mini {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+    text-decoration: none;
+    color: var(--ink);
+    cursor: pointer;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.35s var(--ease-out), transform 0.35s var(--ease-out);
   }
-  .brand img { width: 32px; height: 32px; }
-  .brand h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
-  .brand .sub { font-size: 12px; color: var(--muted); }
-  .meta-pills {
+  body.has-messages .brand-mini,
+  body.view-eval .brand-mini {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .brand-mini span {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+  }
+
+  .top-center {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
   }
-  .pill {
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--muted);
-    border: 1px solid var(--border);
-    font-weight: 500;
-  }
-  .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: #c7d2fe; }
-  .controls { display: flex; align-items: center; gap: 8px; }
-  .tabs {
+
+  /* Segmented control with squash-and-stretch sliding knob */
+  .seg-control {
+    position: relative;
     display: inline-flex;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 2px;
+    align-items: center;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(15, 17, 23, 0.045);
+    border: 1px solid var(--border-a);
+    box-shadow: inset 0 1px 2px rgba(15, 17, 23, 0.05);
+    backdrop-filter: blur(12px);
   }
-  .tab-btn {
+  .seg-knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    height: calc(100% - 6px);
+    width: 72px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid rgba(15, 17, 23, 0.07);
+    box-shadow: 0 1px 3px rgba(15, 17, 23, 0.09), 0 4px 10px -2px rgba(15, 17, 23, 0.07), inset 0 1px 0 #fff;
+    transition: transform 0.38s var(--spring), width 0.38s var(--spring);
+    transform-origin: center;
+    pointer-events: none;
+  }
+  .seg-knob.squashing {
+    animation: knobStretch 0.34s var(--ease-out);
+  }
+  @keyframes knobStretch {
+    0%   { scale: 1 1; }
+    35%  { scale: 1.22 0.84; }
+    72%  { scale: 0.96 1.04; }
+    100% { scale: 1 1; }
+  }
+  .seg-btn {
+    position: relative;
+    z-index: 1;
     border: none;
     background: transparent;
-    padding: 5px 12px;
-    font-size: 12.5px;
-    font-weight: 600;
+    padding: 5px 15px;
+    font-size: 13px;
+    font-weight: 500;
     color: var(--muted);
-    border-radius: 6px;
     cursor: pointer;
+    border-radius: 999px;
+    transition: color 0.2s ease, transform 0.16s var(--spring);
   }
-  .tab-btn.active { background: var(--surface); color: var(--accent); box-shadow: var(--shadow); }
-  button.btn {
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    padding: 6px 12px;
-    border-radius: 8px;
+  .seg-btn.active { color: var(--ink); font-weight: 600; }
+  .seg-btn:active { transform: scaleX(1.06) scaleY(0.92); }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .quiet-pill {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid var(--border-a);
+    box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(10px);
+    white-space: nowrap;
+  }
+
+  /* Tactile buttons */
+  .tactile-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 13px;
     font-size: 12.5px;
     font-weight: 500;
+    color: var(--ink-2);
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid var(--border-a);
+    border-radius: 999px;
+    box-shadow: var(--shadow-sm);
     cursor: pointer;
+    backdrop-filter: blur(10px);
+    transition: transform 0.22s var(--spring), box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
   }
-  button.btn:hover { background: var(--surface-2); }
-  button.btn.primary {
-    background: var(--accent);
-    color: #fff;
-    border-color: var(--accent);
+  .tactile-btn:hover {
+    background: #ffffff;
+    border-color: var(--border-a-strong);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1px);
   }
-  button.btn.primary:hover { filter: brightness(1.08); }
-  button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .tactile-btn:active {
+    transform: translateY(1px) scaleX(1.04) scaleY(0.92);
+    box-shadow: 0 1px 1px rgba(15, 17, 23, 0.06);
+  }
 
-  main {
+  /* Main stage */
+  main.stage {
     flex: 1;
-    overflow: hidden;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    max-width: 980px;
-    width: 100%;
-    margin: 0 auto;
-  }
-  #chat-view, #eval-view {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
+    position: relative;
   }
   .hidden { display: none !important; }
 
-  #messages {
+  /* Chat view: centered landing -> smooth drop down on first message */
+  #chat-view {
     flex: 1;
-    overflow-y: auto;
-    padding: 20px 18px 10px;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-  }
-  .welcome {
-    margin: auto 0;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 24px;
-    box-shadow: var(--shadow);
-  }
-  .welcome h2 { margin: 0 0 6px; font-size: 18px; }
-  .welcome p { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.5; }
-  .starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
-  .starter {
-    text-align: left;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 11px 13px;
-    font-size: 13px;
-    color: var(--text);
-    cursor: pointer;
-    line-height: 1.4;
-    transition: border-color .15s, background .15s;
-  }
-  .starter:hover { border-color: var(--accent); background: var(--accent-soft); }
-  .starter .tag {
-    display: inline-block;
-    font-size: 10.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    color: var(--accent);
-    margin-bottom: 4px;
+    align-items: center;
+    width: 100%;
+    position: relative;
   }
 
-  .msg { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
-  .msg.user { align-items: flex-end; }
-  .msg.assistant { align-items: flex-start; }
-  .bubble {
-    padding: 12px 16px;
-    border-radius: var(--radius);
-    font-size: 14.5px;
-    line-height: 1.6;
-    max-width: 92%;
-    box-shadow: var(--shadow);
-  }
-  .msg.user .bubble {
-    background: var(--accent);
-    color: #fff;
-    border-bottom-right-radius: 4px;
-  }
-  .msg.assistant .bubble {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-bottom-left-radius: 4px;
+  .chat-scroll {
     width: 100%;
+    max-width: 820px;
+    flex: 0 0 0px;
+    opacity: 0;
+    overflow-y: auto;
+    padding: 0 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    transition: flex-grow 0.55s var(--ease-out), opacity 0.4s ease, padding 0.45s var(--ease-out);
   }
-  .bubble h1, .bubble h2, .bubble h3 { margin: 12px 0 6px; font-size: 15px; }
-  .bubble h1:first-child, .bubble h2:first-child, .bubble h3:first-child { margin-top: 0; }
-  .bubble p { margin: 6px 0; }
-  .bubble p:first-child { margin-top: 0; }
-  .bubble p:last-child { margin-bottom: 0; }
-  .bubble ul, .bubble ol { margin: 6px 0; padding-left: 20px; }
-  .bubble code {
-    background: var(--surface-2);
-    padding: 1px 5px;
-    border-radius: 4px;
+  body.has-messages .chat-scroll {
+    flex: 1 1 auto;
+    opacity: 1;
+    padding: 12px 20px 24px;
+  }
+
+  /* Landing hero (centered before first message) */
+  .landing-spacer-top {
+    flex: 1 1 auto;
+    transition: flex-grow 0.55s var(--ease-out);
+  }
+  .landing-spacer-bottom {
+    flex: 1.25 1 auto;
+    transition: flex-grow 0.55s var(--ease-out);
+  }
+  body.has-messages .landing-spacer-top,
+  body.has-messages .landing-spacer-bottom {
+    flex: 0 0 0px;
+  }
+
+  .landing-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    margin-bottom: 28px;
+    max-width: 680px;
+    padding: 0 20px;
+    transition: opacity 0.35s var(--ease-out), transform 0.45s var(--ease-out), max-height 0.45s var(--ease-out), margin 0.45s var(--ease-out);
+    max-height: 240px;
+    overflow: hidden;
+  }
+  body.has-messages .landing-hero {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.97);
+    max-height: 0;
+    margin-bottom: 0;
+    pointer-events: none;
+  }
+
+  .contra-wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 16px;
+  }
+  .contra-wordmark span {
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+  .landing-hero h1 {
+    margin: 0 0 10px;
+    font-size: clamp(32px, 5vw, 48px);
+    font-weight: 500;
+    letter-spacing: -0.035em;
+    line-height: 1.1;
+    color: var(--ink);
+  }
+  .landing-hero p {
+    margin: 0;
+    font-size: 15px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  /* Floating Dia-style composer */
+  .composer-wrap {
+    width: 100%;
+    max-width: 720px;
+    padding: 0 20px;
+    transition: max-width 0.5s var(--ease-out), padding 0.45s var(--ease-out);
+    flex-shrink: 0;
+  }
+  body.has-messages .composer-wrap {
+    max-width: 820px;
+    padding: 8px 20px 18px;
+  }
+
+  .composer-card {
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid var(--border-a);
+    border-radius: 22px;
+    padding: 14px 14px 12px 18px;
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(18px);
+    transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.25s var(--spring);
+  }
+  .composer-card:focus-within {
+    border-color: rgba(15, 17, 23, 0.16);
+    box-shadow: 0 2px 4px rgba(15, 17, 23, 0.05), 0 16px 38px -8px rgba(15, 17, 23, 0.12), 0 32px 68px -20px rgba(15, 17, 23, 0.10), inset 0 1px 0 #fff;
+  }
+  .composer-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .composer-icon {
+    margin-top: 3px;
+    color: var(--muted-2);
+    flex-shrink: 0;
+  }
+  .composer-top textarea {
+    flex: 1;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    font-size: 15.5px;
+    line-height: 1.48;
+    color: var(--ink);
+    min-height: 26px;
+    max-height: 150px;
+    padding: 0;
+  }
+  .composer-top textarea::placeholder { color: var(--muted-2); }
+
+  .composer-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 10px;
+    padding-top: 6px;
+  }
+  .composer-hint {
+    font-size: 12px;
+    color: var(--muted-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .send-knob {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: none;
+    background: var(--ink);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(15, 17, 23, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    transition: transform 0.24s var(--spring), background 0.18s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  }
+  .send-knob:hover:not(:disabled) {
+    transform: scale(1.06);
+    background: #1f2430;
+    box-shadow: 0 4px 12px rgba(15, 17, 23, 0.26);
+  }
+  .send-knob:active:not(:disabled) {
+    transform: scaleX(1.16) scaleY(0.84);
+  }
+  .send-knob:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  /* Starter suggestions below centered composer */
+  .starter-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+    transition: opacity 0.3s ease, max-height 0.4s var(--ease-out), margin 0.4s var(--ease-out);
+    max-height: 120px;
+    overflow: hidden;
+  }
+  body.has-messages .starter-strip {
+    opacity: 0;
+    max-height: 0;
+    margin-top: 0;
+    pointer-events: none;
+  }
+  .starter-chip {
+    background: rgba(255, 255, 255, 0.8);
+    border: 1px solid var(--border-a);
+    border-radius: 999px;
+    padding: 7px 14px;
     font-size: 12.5px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 500;
+    color: var(--ink-2);
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(10px);
+    transition: transform 0.24s var(--spring), background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   }
-  .bubble table {
+  .starter-chip:hover {
+    background: #ffffff;
+    border-color: var(--border-a-strong);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1.5px);
+  }
+  .starter-chip:active {
+    transform: translateY(1px) scaleX(1.05) scaleY(0.91);
+  }
+
+  /* Messages */
+  .msg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    animation: msgEnter 0.36s var(--ease-out) both;
+  }
+  @keyframes msgEnter {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .msg.user { align-items: flex-end; }
+  .msg.assistant { align-items: stretch; }
+
+  .user-bubble {
+    background: var(--ink);
+    color: #ffffff;
+    padding: 11px 16px;
+    border-radius: 18px 18px 5px 18px;
+    font-size: 14.5px;
+    line-height: 1.5;
+    max-width: 78%;
+    box-shadow: 0 2px 8px rgba(15, 17, 23, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  /* Claude-style thinking pill with spinning brain */
+  .thinking-pill {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid var(--border-a);
+    border-radius: 999px;
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(14px);
+    animation: msgEnter 0.28s var(--ease-out) both;
+  }
+  .brain-spinner {
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink);
+    animation: brainOrbit 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  }
+  @keyframes brainOrbit {
+    0%   { transform: rotate(0deg) scale(1); }
+    25%  { transform: rotate(90deg) scale(1.08, 0.94); }
+    50%  { transform: rotate(180deg) scale(0.95, 1.07); }
+    75%  { transform: rotate(270deg) scale(1.06, 0.95); }
+    100% { transform: rotate(360deg) scale(1); }
+  }
+  .thinking-label {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: linear-gradient(90deg, var(--ink) 0%, var(--muted-2) 50%, var(--ink) 100%);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: shimmerText 2.2s linear infinite;
+  }
+  @keyframes shimmerText {
+    0%   { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
+
+  /* Assistant response container */
+  .assistant-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* 1. HERO RESULT CARD — pops right to the user's face */
+  .hero-card {
+    background: rgba(255, 255, 255, 0.95);
+    border: 1px solid var(--border-a);
+    border-radius: 20px;
+    padding: 20px 22px;
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(14px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .hero-lead {
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.38;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+  .hero-num {
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+  .hero-sep { color: var(--muted); font-weight: 400; font-size: 18px; margin: 0 3px; }
+  .hero-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin-top: 2px;
+  }
+  .sem-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border: 1px solid transparent;
+  }
+  .sem-tag .sem-k { font-weight: 400; opacity: 0.72; }
+  .sem-tag.rose    { background: rgba(244, 63, 94, 0.09);  color: #be123c; border-color: rgba(244, 63, 94, 0.18); }
+  .sem-tag.amber   { background: rgba(245, 158, 11, 0.11); color: #b45309; border-color: rgba(245, 158, 11, 0.22); }
+  .sem-tag.indigo  { background: rgba(99, 102, 241, 0.10); color: #4338ca; border-color: rgba(99, 102, 241, 0.20); }
+  .sem-tag.emerald { background: rgba(16, 185, 129, 0.10); color: #047857; border-color: rgba(16, 185, 129, 0.20); }
+  .sem-tag.sky     { background: rgba(14, 165, 233, 0.10); color: #0369a1; border-color: rgba(14, 165, 233, 0.20); }
+  .sem-tag.violet  { background: rgba(139, 92, 246, 0.10); color: #6d28d9; border-color: rgba(139, 92, 246, 0.20); }
+  .sem-tag.slate   { background: rgba(15, 23, 42, 0.06);   color: #334155; border-color: rgba(15, 23, 42, 0.11); }
+
+  .hero-both-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #92400e;
+    background: rgba(254, 243, 199, 0.65);
+    border: 1px solid rgba(217, 119, 6, 0.18);
+    border-radius: 10px;
+    padding: 7px 12px;
+    line-height: 1.4;
+  }
+  .hero-stats-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .mini-stat {
+    background: rgba(15, 17, 23, 0.035);
+    border: 1px solid var(--border-a);
+    border-radius: 10px;
+    padding: 6px 11px;
+    font-size: 12.5px;
+  }
+  .mini-stat strong { color: var(--ink); font-weight: 600; margin-right: 5px; }
+  .mini-stat span { color: var(--muted); }
+
+  /* 2. CONTRAST VISUAL CHART CARD */
+  .chart-card {
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid var(--border-a);
+    border-radius: 18px;
+    padding: 16px 20px 14px;
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(14px);
+  }
+  .chart-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .chart-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+  }
+  .chart-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  /* Tactile squash-and-stretch toggle switch knob on chart */
+  .switch-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch-track {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    background: rgba(15, 17, 23, 0.12);
+    border: 1px solid rgba(15, 17, 23, 0.08);
+    box-shadow: inset 0 1px 2px rgba(15, 17, 23, 0.12);
+    transition: background 0.25s ease;
+  }
+  .switch-track.on { background: var(--ink); }
+  .switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 17, 23, 0.25);
+    transition: transform 0.34s var(--spring), width 0.2s var(--ease-out);
+  }
+  .switch-wrap:active .switch-knob {
+    width: 21px;
+    transform: scaleY(0.86);
+  }
+  .switch-track.on .switch-knob {
+    transform: translateX(16px);
+  }
+  .switch-wrap:active .switch-track.on .switch-knob {
+    transform: translateX(11px) scaleY(0.86);
+  }
+
+  .chart-svg-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  .chart-svg {
+    width: 100%;
+    display: block;
+    overflow: visible;
+  }
+  .bar-rect {
+    transition: width 0.45s var(--ease-out), opacity 0.2s ease;
+    cursor: default;
+  }
+  .bar-row:hover .bar-rect { opacity: 0.86; }
+  .study-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+  }
+  .study-exp-card {
+    background: rgba(248, 249, 252, 0.9);
+    border: 1px solid var(--border-a);
+    border-radius: 12px;
+    padding: 11px 13px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* 3. CONCISE PROSE CARD */
+  .prose-card {
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid var(--border-a);
+    border-radius: 16px;
+    padding: 14px 18px;
+    font-size: 14.5px;
+    line-height: 1.62;
+    color: var(--ink-2);
+    box-shadow: var(--shadow-sm);
+  }
+  .prose-card h1, .prose-card h2, .prose-card h3 {
+    margin: 10px 0 5px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .prose-card h1:first-child, .prose-card h2:first-child, .prose-card h3:first-child { margin-top: 0; }
+  .prose-card p { margin: 6px 0; }
+  .prose-card p:first-child { margin-top: 0; }
+  .prose-card p:last-child { margin-bottom: 0; }
+  .prose-card ul { margin: 6px 0; padding-left: 20px; }
+  .prose-card li { margin: 3px 0; }
+  .prose-card strong { color: var(--ink); font-weight: 600; }
+  .prose-card code {
+    background: rgba(15, 17, 23, 0.055);
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .prose-card a { color: #3730a3; text-decoration: underline; text-underline-offset: 2px; }
+  .prose-card table {
     border-collapse: collapse;
     width: 100%;
     margin: 10px 0;
     font-size: 13px;
   }
-  .bubble th, .bubble td {
-    border: 1px solid var(--border);
+  .prose-card th, .prose-card td {
+    border: 1px solid var(--border-a);
     padding: 6px 9px;
     text-align: left;
   }
-  .bubble th { background: var(--surface-2); font-weight: 600; }
-  .bubble a { color: var(--accent); text-decoration: underline; }
+  .prose-card th { background: rgba(15, 17, 23, 0.035); font-weight: 600; color: var(--ink); }
 
-  .evidence-drawer {
-    margin-top: 8px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg);
+  /* 4. STAGGERED ROLL-DOWN EVIDENCE & TOOL CALLS LIST */
+  .evidence-acc {
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid var(--border-a);
+    border-radius: 14px;
+    box-shadow: var(--shadow-sm);
     overflow: hidden;
-    font-size: 12.5px;
   }
-  .evidence-drawer summary {
-    padding: 8px 12px;
-    cursor: pointer;
-    font-weight: 600;
-    color: var(--muted);
+  .evidence-trigger {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 10px 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    user-select: none;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease, transform 0.18s var(--spring);
   }
-  .evidence-drawer summary:hover { background: var(--surface-2); }
-  .evidence-body { padding: 10px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
-  .trace-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 9px 11px;
+  .evidence-trigger:hover { background: rgba(15, 17, 23, 0.03); color: var(--ink); }
+  .evidence-trigger:active { transform: scaleY(0.96); }
+  .evidence-chev {
+    transition: transform 0.34s var(--spring);
+    display: inline-flex;
   }
-  .trace-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-  .trace-name { font-family: ui-monospace, Menlo, monospace; font-weight: 700; color: var(--accent); font-size: 12.5px; }
-  .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
-  .badge.ok { background: var(--ok-bg); color: var(--ok); }
-  .badge.err { background: var(--err-bg); color: var(--err); }
-  .badge.warn { background: var(--warn-bg); color: var(--warn); }
-  .filter-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .chip {
-    font-family: ui-monospace, Menlo, monospace;
+  .evidence-acc.open .evidence-chev { transform: rotate(180deg); }
+
+  .evidence-panel {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.42s var(--ease-out), opacity 0.32s ease;
+  }
+  .evidence-acc.open .evidence-panel {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .evidence-panel-inner {
+    overflow: hidden;
+  }
+  .evidence-list {
+    padding: 4px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--border-a);
+  }
+  .evidence-row {
+    background: #ffffff;
+    border: 1px solid var(--border-a);
+    border-radius: 11px;
+    padding: 10px 12px;
+    box-shadow: var(--shadow-sm);
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  .evidence-acc.open .evidence-row {
+    animation: rowDrop 0.38s var(--spring) forwards;
+    animation-delay: calc(var(--i, 0) * 60ms);
+  }
+  @keyframes rowDrop {
+    from { opacity: 0; transform: translateY(-8px) scale(0.985); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .ev-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .ev-fn { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+  .ev-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .ev-badge.ok  { background: rgba(16, 185, 129, 0.12); color: #047857; }
+  .ev-badge.err { background: rgba(239, 68, 68, 0.12); color: #b91c1c; }
+  .ev-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
+  .ev-chip {
     font-size: 11.5px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: 6px;
+    background: rgba(15, 17, 23, 0.045);
+    border: 1px solid var(--border-a);
+    color: var(--ink-2);
   }
-  .boundary-note {
-    background: var(--warn-bg);
-    color: var(--warn);
-    padding: 6px 9px;
-    border-radius: 6px;
+  .ev-note {
     font-size: 12px;
-    margin-top: 4px;
+    color: #92400e;
+    background: rgba(254, 243, 199, 0.55);
+    border: 1px solid rgba(217, 119, 6, 0.16);
+    border-radius: 7px;
+    padding: 5px 8px;
+    margin-top: 5px;
   }
+  .ev-dois {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .ev-dois a { color: #3730a3; text-decoration: none; }
+  .ev-dois a:hover { text-decoration: underline; }
   pre.raw-json {
-    background: #0f172a;
+    background: #11131a;
     color: #e2e8f0;
-    padding: 10px;
-    border-radius: 6px;
+    padding: 10px 12px;
+    border-radius: 8px;
     font-size: 11.5px;
     overflow-x: auto;
-    max-height: 260px;
+    max-height: 240px;
     margin: 6px 0 0;
   }
 
-  .live-status {
-    font-size: 13px;
-    color: var(--muted);
-    background: var(--surface);
-    border: 1px dashed #cbd5e1;
-    border-radius: 10px;
-    padding: 10px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .live-step { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--accent); }
-
-  .composer {
-    padding: 12px 18px 16px;
-    background: var(--bg);
-    border-top: 1px solid var(--border);
-  }
-  .composer-box {
-    display: flex;
-    gap: 10px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 8px 10px;
-    box-shadow: var(--shadow);
-  }
-  .composer-box textarea {
-    flex: 1;
-    border: none;
-    outline: none;
-    resize: none;
-    font: inherit;
-    font-size: 14px;
-    line-height: 1.4;
-    min-height: 24px;
-    max-height: 140px;
-    background: transparent;
-  }
-
   /* Eval view */
-  #eval-scroll {
+  #eval-view {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: 20px 18px;
+    padding: 14px 22px 32px;
   }
+  .eval-inner { max-width: 960px; margin: 0 auto; }
   .metric-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
     gap: 12px;
     margin-bottom: 18px;
   }
   .metric-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid var(--border-a);
+    border-radius: 16px;
     padding: 14px 16px;
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow-md);
   }
   .metric-card .label { font-size: 12px; color: var(--muted); font-weight: 600; }
-  .metric-card .val { font-size: 24px; font-weight: 700; margin: 4px 0 2px; color: var(--text); }
+  .metric-card .val { font-size: 26px; font-weight: 700; margin: 4px 0 2px; letter-spacing: -0.03em; }
   .metric-card .sub { font-size: 12px; color: var(--muted); }
   .eval-table {
     width: 100%;
     border-collapse: collapse;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid var(--border-a);
+    border-radius: 16px;
     overflow: hidden;
     font-size: 13px;
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow-md);
   }
   .eval-table th, .eval-table td {
-    padding: 9px 11px;
-    border-bottom: 1px solid var(--border);
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-a);
     text-align: left;
     vertical-align: top;
   }
-  .eval-table th { background: var(--surface-2); font-weight: 600; font-size: 12px; color: var(--muted); }
+  .eval-table th {
+    background: rgba(15, 17, 23, 0.03);
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--muted);
+  }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <img src="/assets/icon.svg" alt="ConTraSt" />
-    <div>
-      <h1>ConTraSt Research Assistant</h1>
-      <div class="sub">Grounded natural-language query engine · Mudrik Lab</div>
-    </div>
-  </div>
-  <div class="meta-pills">
-    <span class="pill" id="snapshot-pill">Loading snapshot...</span>
-    <span class="pill accent" id="model-pill">Loading model...</span>
-  </div>
-  <div class="controls">
-    <div class="tabs">
-      <button class="tab-btn active" id="tab-chat" onclick="switchTab('chat')">Chat</button>
-      <button class="tab-btn" id="tab-eval" onclick="switchTab('eval')">Eval Scorecard</button>
-    </div>
-    <button class="btn" onclick="resetChat()">New Chat</button>
-    <button class="btn" onclick="exportTranscript()">Export JSON</button>
-  </div>
-</header>
+<div class="aurora-bg" aria-hidden="true"></div>
 
-<main>
-  <section id="chat-view">
-    <div id="messages">
-      <div class="welcome" id="welcome-box">
-        <h2>Ask a research question about ConTraSt</h2>
-        <p>Every empirical answer runs validated SQLite tool calls against the synced ConTraSt snapshot and shows exact filters, paper/experiment counts, and boundary notes underneath.</p>
-        <div class="starters">
-          <button class="starter" onclick="askStarter(this)">
-            <div class="tag">Region + Reporting</div>
-            Did anybody look at the insula as an NCC in fMRI, and how does it split between report and no-report?
-          </button>
-          <button class="starter" onclick="askStarter(this)">
-            <div class="tag">Theory Comparison</div>
-            Compare how many experiments support vs challenge each of the four consciousness theories.
-          </button>
-          <button class="starter" onclick="askStarter(this)">
-            <div class="tag">Scientific Judgment</div>
-            Most experiments supporting GNW in ConTraSt were theory-driven from the start rather than post-hoc, right?
-          </button>
-          <button class="starter" onclick="askStarter(this)">
-            <div class="tag">Multi-Experiment Paper</div>
-            Inspect paper DOI 10.1371/journal.pbio.0030265 and list its experiments and reporting designs.
-          </button>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand-mini" onclick="resetChat()" title="Back to start">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#0f1117"/>
+        <path d="M12 2.5C15.8 5.2 15.8 18.8 12 21.5C17.2 21.5 21.5 17.2 21.5 12C21.5 6.8 17.2 2.5 12 2.5Z" fill="#ffffff"/>
+      </svg>
+      <span>Contra</span>
+    </div>
+
+    <div class="top-center">
+      <div class="seg-control" id="seg-control">
+        <div class="seg-knob" id="seg-knob"></div>
+        <button class="seg-btn active" id="tab-chat" onclick="switchTab('chat')">Chat</button>
+        <button class="seg-btn" id="tab-eval" onclick="switchTab('eval')">Eval</button>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <span class="quiet-pill" id="meta-pill">ConTraSt</span>
+      <button class="tactile-btn" onclick="resetChat()">New chat</button>
+      <button class="tactile-btn" onclick="exportTranscript()">Export</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section id="chat-view">
+      <div class="landing-spacer-top"></div>
+
+      <div class="landing-hero">
+        <div class="contra-wordmark">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" fill="#0f1117"/>
+            <path d="M12 2.5C15.8 5.2 15.8 18.8 12 21.5C17.2 21.5 21.5 17.2 21.5 12C21.5 6.8 17.2 2.5 12 2.5Z" fill="#ffffff"/>
+          </svg>
+          <span>Contra</span>
+        </div>
+        <h1>Explore ConTraSt in plain language</h1>
+        <p id="hero-sub">518 coded consciousness experiments · Mudrik Lab</p>
+      </div>
+
+      <div class="chat-scroll" id="messages"></div>
+
+      <div class="composer-wrap">
+        <div class="composer-card">
+          <div class="composer-top">
+            <svg class="composer-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="m20 20-3.5-3.5"></path>
+            </svg>
+            <textarea id="input" rows="1" placeholder="Ask Contra about ConTraSt experiments, brain regions, theories, or DOIs…"></textarea>
+          </div>
+          <div class="composer-bottom">
+            <span class="composer-hint" id="composer-hint">Grounded in SQLite · Interactive graphs included</span>
+            <button class="send-knob" id="send-btn" onclick="sendMessage()" title="Send">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 19V5"></path>
+                <path d="m5 12 7-7 7 7"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="starter-strip">
+          <button class="starter-chip" onclick="askStarter(this)">How many content consciousness no-report experiments used faces?</button>
+          <button class="starter-chip" onclick="askStarter(this)">Compare supporting vs challenging experiments across all four theories</button>
+          <button class="starter-chip" onclick="askStarter(this)">How many fMRI experiments found the insula as an NCC?</button>
+          <button class="starter-chip" onclick="askStarter(this)">Were most GNW-supporting experiments theory-driven or post-hoc?</button>
         </div>
       </div>
-    </div>
 
-    <div class="composer">
-      <div class="composer-box">
-        <textarea id="input" rows="1" placeholder="Ask about theories, brain regions, reporting paradigms, DOIs, or follow up on the previous query..."></textarea>
-        <button class="btn primary" id="send-btn" onclick="sendMessage()">Send</button>
+      <div class="landing-spacer-bottom"></div>
+    </section>
+
+    <section id="eval-view" class="hidden">
+      <div class="eval-inner" id="eval-scroll">
+        <p style="color:var(--muted);">Loading evaluation scorecard…</p>
       </div>
-    </div>
-  </section>
-
-  <section id="eval-view" class="hidden">
-    <div id="eval-scroll">
-      <p style="color:var(--muted);">Loading evaluation report...</p>
-    </div>
-  </section>
-</main>
+    </section>
+  </main>
+</div>
 
 <script>
 const sessionId = "sess_" + Math.random().toString(36).slice(2, 10);
 let busy = false;
+let chartRegistry = {};
+let chartSeq = 0;
+
+const CONTRAST_PALETTE = [
+  "#b8a958", "#89c492", "#74b3a7", "#6f9fb8", "#7486b8",
+  "#9278b8", "#b97ca8", "#c97b84", "#cf9c74", "#c5ba78"
+];
+
+function positionSegKnob(activeBtn, animate) {
+  const knob = document.getElementById("seg-knob");
+  const parent = document.getElementById("seg-control");
+  const pr = parent.getBoundingClientRect();
+  const br = activeBtn.getBoundingClientRect();
+  knob.style.width = br.width + "px";
+  knob.style.transform = `translateX(${br.left - pr.left - 3}px)`;
+  if (animate) {
+    knob.classList.remove("squashing");
+    void knob.offsetWidth;
+    knob.classList.add("squashing");
+  }
+}
 
 async function init() {
+  positionSegKnob(document.getElementById("tab-chat"), false);
+  window.addEventListener("resize", () => {
+    const active = document.querySelector(".seg-btn.active");
+    if (active) positionSegKnob(active, false);
+  });
   const res = await fetch("/api/info");
   const info = await res.json();
   const s = info.snapshot;
-  document.getElementById("snapshot-pill").textContent =
-    `Snapshot ${s.snapshot_date} · ${s.experiment_count} exp · ${s.paper_count} papers`;
-  document.getElementById("model-pill").textContent = `${info.provider}:${info.model}`;
+  document.getElementById("meta-pill").textContent = `${s.experiment_count} exp · ${info.model}`;
+  document.getElementById("hero-sub").textContent =
+    `${s.experiment_count} coded experiments across ${s.paper_count} papers · Mudrik Lab`;
 }
 
 function switchTab(name) {
-  document.getElementById("tab-chat").classList.toggle("active", name === "chat");
-  document.getElementById("tab-eval").classList.toggle("active", name === "eval");
+  const btnChat = document.getElementById("tab-chat");
+  const btnEval = document.getElementById("tab-eval");
+  btnChat.classList.toggle("active", name === "chat");
+  btnEval.classList.toggle("active", name === "eval");
+  positionSegKnob(name === "chat" ? btnChat : btnEval, true);
+  document.body.classList.toggle("view-eval", name === "eval");
   document.getElementById("chat-view").classList.toggle("hidden", name !== "chat");
   document.getElementById("eval-view").classList.toggle("hidden", name !== "eval");
   if (name === "eval") loadEvalReport();
@@ -497,38 +1111,29 @@ function escapeHtml(str) {
 
 function renderMarkdown(md) {
   let html = escapeHtml(md || "");
-  // Markdown links [text](url)
   html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  // Auto-link bare DOIs not already inside href
   html = html.replace(/(^|[\s(>])(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)/g, '$1<a href="https://doi.org/$2" target="_blank" rel="noopener">$2</a>');
-  // Inline code
   html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-  // Bold & italic
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
 
-  // Process blocks (tables, headings, lists, paragraphs)
   const lines = html.split("\n");
   let out = [];
   let inUl = false;
   let inTable = false;
-  let tableHeaderDone = false;
 
   const closeLists = () => { if (inUl) { out.push("</ul>"); inUl = false; } };
-  const closeTable = () => { if (inTable) { out.push("</tbody></table>"); inTable = false; tableHeaderDone = false; } };
+  const closeTable = () => { if (inTable) { out.push("</tbody></table>"); inTable = false; } };
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+  for (const line of lines) {
+    const t = line.trim();
+    if (t.startsWith("|") && t.endsWith("|")) {
       closeLists();
-      const cells = trimmed.slice(1, -1).split("|").map(c => c.trim());
+      const cells = t.slice(1, -1).split("|").map(c => c.trim());
       if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
       if (!inTable) {
         out.push("<table><thead><tr>" + cells.map(c => `<th>${c}</th>`).join("") + "</tr></thead><tbody>");
         inTable = true;
-        tableHeaderDone = true;
       } else {
         out.push("<tr>" + cells.map(c => `<td>${c}</td>`).join("") + "</tr>");
       }
@@ -536,82 +1141,310 @@ function renderMarkdown(md) {
     } else {
       closeTable();
     }
-
-    if (/^###\s+/.test(trimmed)) { closeLists(); out.push(`<h3>${trimmed.slice(4)}</h3>`); continue; }
-    if (/^##\s+/.test(trimmed))  { closeLists(); out.push(`<h2>${trimmed.slice(3)}</h2>`); continue; }
-    if (/^#\s+/.test(trimmed))   { closeLists(); out.push(`<h1>${trimmed.slice(2)}</h1>`); continue; }
-    if (/^[-*]\s+/.test(trimmed)) {
+    if (/^###\s+/.test(t)) { closeLists(); out.push(`<h3>${t.slice(4)}</h3>`); continue; }
+    if (/^##\s+/.test(t))  { closeLists(); out.push(`<h2>${t.slice(3)}</h2>`); continue; }
+    if (/^#\s+/.test(t))   { closeLists(); out.push(`<h1>${t.slice(2)}</h1>`); continue; }
+    if (/^[-*]\s+/.test(t)) {
       if (!inUl) { out.push("<ul>"); inUl = true; }
-      out.push(`<li>${trimmed.slice(2)}</li>`);
+      out.push(`<li>${t.slice(2)}</li>`);
       continue;
     }
-    if (trimmed === "" || trimmed === "---") {
+    if (t === "" || t === "---") {
       closeLists();
-      if (trimmed === "---") out.push("<hr style='border:none;border-top:1px solid var(--border);margin:10px 0'/>");
       continue;
     }
     closeLists();
-    out.push(`<p>${trimmed}</p>`);
+    out.push(`<p>${t}</p>`);
   }
   closeLists();
   closeTable();
   return out.join("\n");
 }
 
-function buildEvidenceDrawer(traces, elapsed) {
-  if (!traces || traces.length === 0) return "";
-  const cards = traces.map(t => {
-    const argsChips = Object.entries(t.arguments || {})
-      .map(([k, v]) => `<span class="chip">${escapeHtml(k)}=${escapeHtml(JSON.stringify(v))}</span>`)
-      .join("");
-    const badgeClass = t.is_error ? "err" : "ok";
-    const notes = (t.result && t.result.boundary_notes || [])
-      .map(n => `<div class="boundary-note">${escapeHtml(n)}</div>`).join("");
-    const dois = (t.result && t.result.matching_dois || []).slice(0, 8);
-    const doiHtml = dois.length
-      ? `<div style="margin-top:6px;font-size:11.5px;color:var(--muted);">Sample DOIs: ${dois.map(d => `<a href="https://doi.org/${encodeURIComponent(d)}" target="_blank">${escapeHtml(d)}</a>`).join(" · ")}</div>`
+function renderHeroCard(hero) {
+  if (!hero) return "";
+  const tagsHtml = (hero.tags || []).map(t =>
+    `<span class="sem-tag ${escapeHtml(t.tone)}"><span class="sem-k">${escapeHtml(t.key)}:</span> ${escapeHtml(t.value)}</span>`
+  ).join("");
+
+  if (hero.kind === "count") {
+    const unit = hero.custom_unit
+      ? `<span class="hero-num">${hero.experiment_count}</span> ${escapeHtml(hero.custom_unit)}`
+      : `<span class="hero-num">${hero.experiment_count}</span> experiment${hero.experiment_count === 1 ? "" : "s"} <span class="hero-sep">across</span> <span class="hero-num">${hero.paper_count}</span> paper${hero.paper_count === 1 ? "" : "s"}`;
+    const bothHtml = hero.both_note
+      ? `<div class="hero-both-note"><span>◆</span><span>${escapeHtml(hero.both_note)}</span></div>`
       : "";
     return `
-      <div class="trace-card">
-        <div class="trace-head">
-          <span class="trace-name">${escapeHtml(t.name)}</span>
-          <span class="badge ${badgeClass}">${escapeHtml(t.summary || (t.is_error ? "Error" : "OK"))}</span>
+      <div class="hero-card">
+        <div class="hero-lead">${unit}</div>
+        ${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}
+        ${bothHtml}
+      </div>`;
+  }
+
+  if (hero.kind === "comparison") {
+    const stats = (hero.stats || []).map(s =>
+      `<div class="mini-stat"><strong>${escapeHtml(s.label)}</strong><span>${escapeHtml(s.value)}</span></div>`
+    ).join("");
+    return `
+      <div class="hero-card">
+        <div class="hero-lead">${escapeHtml(hero.headline)}</div>
+        <div class="hero-stats-row">${stats}</div>
+      </div>`;
+  }
+
+  if (hero.kind === "breakdown") {
+    const stats = (hero.stats || []).map(s =>
+      `<div class="mini-stat"><strong>${escapeHtml(s.label)}</strong><span>${escapeHtml(s.value)}</span></div>`
+    ).join("");
+    return `
+      <div class="hero-card">
+        <div class="hero-lead">
+          <span class="hero-num">${hero.top_count}</span> ${escapeHtml(hero.top_bucket)}
+          <span class="hero-sep">·</span>
+          <span style="font-size:17px;font-weight:500;color:var(--muted);">${hero.experiment_count} total experiments (${hero.paper_count} papers)</span>
         </div>
-        <div class="filter-chips">${argsChips || '<span class="chip">(no filters)</span>'}</div>
+        ${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}
+        <div class="hero-stats-row">${stats}</div>
+      </div>`;
+  }
+
+  if (hero.kind === "study") {
+    return `
+      <div class="hero-card">
+        <div class="hero-lead">
+          <span class="hero-num">${hero.experiment_count}</span> coded experiment${hero.experiment_count === 1 ? "" : "s"}
+          <span class="hero-sep">in</span>
+          <a href="https://doi.org/${encodeURIComponent(hero.doi)}" target="_blank" style="color:var(--ink);text-decoration-color:rgba(15,17,23,0.28);">${escapeHtml(hero.doi)}</a>
+        </div>
+        <div style="font-size:14px;color:var(--ink-2);">${escapeHtml(hero.title)}</div>
+        ${tagsHtml ? `<div class="hero-tags">${tagsHtml}</div>` : ""}
+      </div>`;
+  }
+  return "";
+}
+
+function buildBarSvg(items, highlightAxis) {
+  const maxVal = Math.max(1, ...items.map(i => i.experiments));
+  const rowH = 30;
+  const labelW = 165;
+  const barMaxW = 420;
+  const rightPad = 78;
+  const svgW = labelW + barMaxW + rightPad;
+  const svgH = Math.max(46, items.length * rowH + 14);
+
+  const rows = items.map((it, idx) => {
+    const y = 6 + idx * rowH;
+    const w = Math.max(it.experiments > 0 ? 6 : 2, Math.round((it.experiments / maxVal) * barMaxW));
+    const fill = it.highlighted ? "#0f1117" : CONTRAST_PALETTE[idx % CONTRAST_PALETTE.length];
+    const fillOpacity = it.highlighted ? "1" : "0.72";
+    const lbl = it.label.length > 22 ? it.label.slice(0, 21) + "…" : it.label;
+    const weight = it.highlighted ? "700" : "500";
+    const textFill = it.highlighted ? "#0f1117" : "#4b5563";
+    const pill = it.highlighted
+      ? `<rect x="${labelW + w + 8}" y="${y + 3}" width="64" height="20" rx="10" fill="#0f1117"/>
+         <text x="${labelW + w + 40}" y="${y + 17}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#ffffff">${it.experiments} exp</text>`
+      : `<text x="${labelW + w + 8}" y="${y + 17}" font-size="12" font-weight="500" fill="#64748b">${it.experiments}</text>`;
+
+    return `
+      <g class="bar-row">
+        <title>${escapeHtml(it.label)}: ${it.experiments} experiments (${it.papers} papers)</title>
+        <text x="${labelW - 10}" y="${y + 17}" text-anchor="end" font-size="12.5" font-weight="${weight}" fill="${textFill}">${escapeHtml(lbl)}</text>
+        <rect x="${labelW}" y="${y + 4}" width="${barMaxW}" height="18" rx="6" fill="rgba(15,17,23,0.035)"/>
+        <rect class="bar-rect" x="${labelW}" y="${y + 4}" width="${w}" height="18" rx="6" fill="${fill}" fill-opacity="${fillOpacity}"/>
+        ${pill}
+      </g>`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${rows}</svg>`;
+}
+
+function buildGroupedTheorySvg(items) {
+  const maxVal = Math.max(1, ...items.flatMap(i => [i.pro, i.challenges]));
+  const rowH = 54;
+  const labelW = 70;
+  const barMaxW = 480;
+  const rightPad = 92;
+  const svgW = labelW + barMaxW + rightPad;
+  const svgH = items.length * rowH + 30;
+
+  const legend = `
+    <g transform="translate(${labelW}, 6)">
+      <rect x="0" y="0" width="11" height="11" rx="3" fill="#10b981"/>
+      <text x="16" y="10" font-size="12" font-weight="500" fill="#374151">Supporting (Pro)</text>
+      <rect x="136" y="0" width="11" height="11" rx="3" fill="#f43f5e"/>
+      <text x="152" y="10" font-size="12" font-weight="500" fill="#374151">Challenging</text>
+    </g>`;
+
+  const rows = items.map((it, idx) => {
+    const y = 30 + idx * rowH;
+    const wPro = Math.max(4, Math.round((it.pro / maxVal) * barMaxW));
+    const wCh  = Math.max(4, Math.round((it.challenges / maxVal) * barMaxW));
+    return `
+      <g class="bar-row">
+        <title>${escapeHtml(it.label)} — Pro: ${it.pro} exp (${it.pro_papers} papers), Challenges: ${it.challenges} exp (${it.challenges_papers} papers)</title>
+        <text x="${labelW - 12}" y="${y + 22}" text-anchor="end" font-size="13.5" font-weight="700" fill="#0f1117">${escapeHtml(it.label)}</text>
+        <rect class="bar-rect" x="${labelW}" y="${y + 2}" width="${wPro}" height="15" rx="5" fill="#10b981" fill-opacity="0.88"/>
+        <text x="${labelW + wPro + 8}" y="${y + 13.5}" font-size="11.5" font-weight="600" fill="#047857">${it.pro} pro</text>
+        <rect class="bar-rect" x="${labelW}" y="${y + 21}" width="${wCh}" height="15" rx="5" fill="#f43f5e" fill-opacity="0.82"/>
+        <text x="${labelW + wCh + 8}" y="${y + 32.5}" font-size="11.5" font-weight="600" fill="#be123c">${it.challenges} ch</text>
+      </g>`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${legend}${rows}</svg>`;
+}
+
+function buildYearTrendSvg(items) {
+  const maxVal = Math.max(1, ...items.map(i => i.experiments));
+  const svgW = 640;
+  const svgH = 160;
+  const padL = 28, padR = 14, padT = 16, padB = 28;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+  const step = plotW / Math.max(1, items.length);
+  const bw = Math.max(4, Math.min(18, step - 3));
+
+  const bars = items.map((it, idx) => {
+    const h = Math.max(2, Math.round((it.experiments / maxVal) * plotH));
+    const x = padL + idx * step + (step - bw) / 2;
+    const y = padT + plotH - h;
+    const showLbl = items.length <= 12 || idx % Math.ceil(items.length / 8) === 0 || idx === items.length - 1;
+    return `
+      <g class="bar-row">
+        <title>${escapeHtml(it.label)}: ${it.experiments} experiments (${it.papers} papers)</title>
+        <rect class="bar-rect" x="${x}" y="${y}" width="${bw}" height="${h}" rx="3.5" fill="#4f46e5" fill-opacity="0.82"/>
+        ${showLbl ? `<text x="${x + bw / 2}" y="${svgH - 8}" text-anchor="middle" font-size="10.5" fill="#64748b">${escapeHtml(it.label)}</text>` : ""}
+      </g>`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${svgW} ${svgH}">${bars}</svg>`;
+}
+
+function renderChartCard(chart) {
+  if (!chart) return "";
+  const cid = "chart_" + (++chartSeq);
+  chartRegistry[cid] = { chart, websiteMode: false };
+
+  let toggleHtml = "";
+  if (chart.has_website_toggle) {
+    toggleHtml = `
+      <label class="switch-wrap" onclick="toggleWebsiteChart('${cid}')">
+        <span>Include mixed 'both' (website view)</span>
+        <span class="switch-track" id="${cid}_track"><span class="switch-knob"></span></span>
+      </label>`;
+  }
+
+  let bodyHtml = "";
+  if (chart.type === "bar") {
+    bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${buildBarSvg(chart.items, chart.axis)}</div>`;
+  } else if (chart.type === "grouped_bar") {
+    bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${buildGroupedTheorySvg(chart.items)}</div>`;
+  } else if (chart.type === "year_trend") {
+    bodyHtml = `<div class="chart-svg-wrap" id="${cid}_svg">${buildYearTrendSvg(chart.items)}</div>`;
+  } else if (chart.type === "study_experiments") {
+    const cards = (chart.items || []).map(e => {
+      const tone = e.raw_reporting === "no_report" ? "emerald" : (e.raw_reporting === "report" ? "indigo" : "amber");
+      return `
+        <div class="study-exp-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong style="font-size:13.5px;">Exp #${e.experiment_id}</strong>
+            <span class="sem-tag ${tone}" style="padding:2px 8px;font-size:11.5px;">${escapeHtml(e.is_reporting)}</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted);">
+            ${escapeHtml((e.techniques || []).join(", "))} · ${escapeHtml(e.consciousness)} · ${escapeHtml(e.theory_driven)}
+          </div>
+        </div>`;
+    }).join("");
+    bodyHtml = `<div class="study-strip">${cards}</div>`;
+  }
+
+  return `
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">${escapeHtml(chart.title)}</div>
+          <div class="chart-sub">${escapeHtml(chart.subtitle || "")}</div>
+        </div>
+        ${toggleHtml}
+      </div>
+      ${bodyHtml}
+    </div>`;
+}
+
+function toggleWebsiteChart(cid) {
+  const entry = chartRegistry[cid];
+  if (!entry) return;
+  entry.websiteMode = !entry.websiteMode;
+  const track = document.getElementById(cid + "_track");
+  if (track) track.classList.toggle("on", entry.websiteMode);
+  const items = entry.websiteMode && entry.chart.website_items ? entry.chart.website_items : entry.chart.items;
+  const svgWrap = document.getElementById(cid + "_svg");
+  if (svgWrap) svgWrap.innerHTML = buildBarSvg(items, entry.chart.axis);
+}
+
+function renderEvidenceAccordion(traces, elapsed) {
+  if (!traces || !traces.length) return "";
+  const aid = "ev_" + (++chartSeq);
+  const rows = traces.map((t, idx) => {
+    const chips = Object.entries(t.arguments || {})
+      .map(([k, v]) => `<span class="ev-chip">${escapeHtml(k)}: ${escapeHtml(String(v))}</span>`)
+      .join("");
+    const notes = ((t.result && t.result.boundary_notes) || [])
+      .map(n => `<div class="ev-note">${escapeHtml(n)}</div>`).join("");
+    const dois = ((t.result && t.result.matching_dois) || []).slice(0, 8);
+    const doiHtml = dois.length
+      ? `<div class="ev-dois">DOIs: ${dois.map(d => `<a href="https://doi.org/${encodeURIComponent(d)}" target="_blank">${escapeHtml(d)}</a>`).join(" · ")}</div>`
+      : "";
+    return `
+      <div class="evidence-row" style="--i:${idx}">
+        <div class="ev-head">
+          <span class="ev-fn">${escapeHtml(t.name)}</span>
+          <span class="ev-badge ${t.is_error ? 'err' : 'ok'}">${escapeHtml(t.summary || (t.is_error ? 'Retry' : 'OK'))}</span>
+        </div>
+        <div class="ev-chips">${chips || '<span class="ev-chip">all experiments</span>'}</div>
         ${notes}
         ${doiHtml}
         <details style="margin-top:6px;">
-          <summary style="padding:2px 0;font-size:11.5px;color:var(--muted);">Raw JSON output</summary>
+          <summary style="cursor:pointer;font-size:11.5px;color:var(--muted);">Raw JSON</summary>
           <pre class="raw-json">${escapeHtml(JSON.stringify(t.result, null, 2))}</pre>
         </details>
       </div>`;
   }).join("");
+
   return `
-    <details class="evidence-drawer">
-      <summary>
-        <span>Evidence &amp; Tool Calls (${traces.length})</span>
-        <span style="font-weight:400;font-size:11.5px;">${elapsed ? elapsed + "s · " : ""}Click to audit</span>
-      </summary>
-      <div class="evidence-body">${cards}</div>
-    </details>`;
+    <div class="evidence-acc" id="${aid}">
+      <button class="evidence-trigger" type="button" onclick="document.getElementById('${aid}').classList.toggle('open')">
+        <span>Evidence &amp; Tool Calls (${traces.length})${elapsed ? " · " + elapsed + "s" : ""}</span>
+        <span class="evidence-chev">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+        </span>
+      </button>
+      <div class="evidence-panel">
+        <div class="evidence-panel-inner">
+          <div class="evidence-list">${rows}</div>
+        </div>
+      </div>
+    </div>`;
 }
 
-function appendUserMessage(text) {
-  const welcome = document.getElementById("welcome-box");
-  if (welcome) welcome.remove();
-  const wrap = document.createElement("div");
-  wrap.className = "msg user";
-  wrap.innerHTML = `<div class="bubble">${escapeHtml(text)}</div>`;
-  const box = document.getElementById("messages");
-  box.appendChild(wrap);
-  box.scrollTop = box.scrollHeight;
+function createThinkingPill() {
+  const el = document.createElement("div");
+  el.className = "thinking-pill";
+  el.innerHTML = `
+    <span class="brain-spinner" aria-hidden="true">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.5 3A3.5 3.5 0 0 0 6 6.5a3.5 3.5 0 0 0-2 3.2A3.5 3.5 0 0 0 5.5 16a3.5 3.5 0 0 0 4 4.5V3Z"/>
+        <path d="M14.5 3A3.5 3.5 0 0 1 18 6.5a3.5 3.5 0 0 1 2 3.2A3.5 3.5 0 0 1 18.5 16a3.5 3.5 0 0 1-4 4.5V3Z"/>
+        <path d="M9.5 8.5c-1.2 0-2 .8-2 2"/>
+        <path d="M14.5 8.5c1.2 0 2 .8 2 2"/>
+      </svg>
+    </span>
+    <span class="thinking-label">Querying the ConTraSt database…</span>`;
+  return el;
 }
 
 function askStarter(btn) {
-  const clone = btn.cloneNode(true);
-  const tag = clone.querySelector(".tag");
-  if (tag) tag.remove();
-  document.getElementById("input").value = clone.textContent.trim();
+  document.getElementById("input").value = btn.textContent.trim();
   sendMessage();
 }
 
@@ -621,17 +1454,33 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text) return;
 
+  document.body.classList.add("has-messages");
   input.value = "";
+  input.style.height = "auto";
   busy = true;
   document.getElementById("send-btn").disabled = true;
-  appendUserMessage(text);
 
   const box = document.getElementById("messages");
-  const live = document.createElement("div");
-  live.className = "live-status";
-  live.innerHTML = `<div>Querying ConTraSt database &amp; model...</div>`;
-  box.appendChild(live);
+  const userWrap = document.createElement("div");
+  userWrap.className = "msg user";
+  userWrap.innerHTML = `<div class="user-bubble">${escapeHtml(text)}</div>`;
+  box.appendChild(userWrap);
+
+  const thinking = createThinkingPill();
+  box.appendChild(thinking);
   box.scrollTop = box.scrollHeight;
+
+  const labelEl = thinking.querySelector(".thinking-label");
+  const ambientPhases = [
+    "Querying the ConTraSt database…",
+    "Going over matching experiments…",
+    "Cross-checking papers & boundaries…",
+  ];
+  let phaseIdx = 0;
+  const phaseTimer = setInterval(() => {
+    phaseIdx = (phaseIdx + 1) % ambientPhases.length;
+    if (labelEl) labelEl.textContent = ambientPhases[phaseIdx];
+  }, 2600);
 
   try {
     const resp = await fetch("/api/chat", {
@@ -658,35 +1507,41 @@ async function sendMessage() {
         }
         if (!dataLine) continue;
         const payload = JSON.parse(dataLine);
-        if (ev === "tool") {
-          const step = document.createElement("div");
-          step.className = "live-step";
-          step.textContent = `→ ${payload.name}(${JSON.stringify(payload.arguments)}) => ${payload.summary}`;
-          live.appendChild(step);
-          box.scrollTop = box.scrollHeight;
+        if (ev === "status" && payload.label && labelEl) {
+          labelEl.textContent = payload.label;
+        } else if (ev === "tool" && payload.status_label && labelEl) {
+          labelEl.textContent = payload.status_label;
         } else if (ev === "answer") {
-          live.remove();
+          clearInterval(phaseTimer);
+          thinking.remove();
           const wrap = document.createElement("div");
           wrap.className = "msg assistant";
-          wrap.innerHTML = `<div class="bubble">${renderMarkdown(payload.answer)}${buildEvidenceDrawer(payload.tool_traces, payload.elapsed_s)}</div>`;
+          const heroHtml = renderHeroCard(payload.hero);
+          const chartHtml = renderChartCard(payload.chart);
+          const proseHtml = payload.answer ? `<div class="prose-card">${renderMarkdown(payload.answer)}</div>` : "";
+          const evHtml = renderEvidenceAccordion(payload.tool_traces, payload.elapsed_s);
+          wrap.innerHTML = `<div class="assistant-stack">${heroHtml}${chartHtml}${proseHtml}${evHtml}</div>`;
           box.appendChild(wrap);
           box.scrollTop = box.scrollHeight;
         } else if (ev === "error") {
-          live.remove();
+          clearInterval(phaseTimer);
+          thinking.remove();
           const wrap = document.createElement("div");
           wrap.className = "msg assistant";
-          wrap.innerHTML = `<div class="bubble" style="border-color:#fca5a5;background:var(--err-bg);color:var(--err);">Error: ${escapeHtml(payload.error)}</div>`;
+          wrap.innerHTML = `<div class="prose-card" style="color:#b91c1c;border-color:rgba(239,68,68,0.25);">Error: ${escapeHtml(payload.error)}</div>`;
           box.appendChild(wrap);
         }
       }
     }
   } catch (err) {
-    live.remove();
+    clearInterval(phaseTimer);
+    thinking.remove();
     const wrap = document.createElement("div");
     wrap.className = "msg assistant";
-    wrap.innerHTML = `<div class="bubble" style="color:var(--err);">Connection error: ${escapeHtml(err.message)}</div>`;
+    wrap.innerHTML = `<div class="prose-card" style="color:#b91c1c;">Connection error: ${escapeHtml(err.message)}</div>`;
     box.appendChild(wrap);
   } finally {
+    clearInterval(phaseTimer);
     busy = false;
     document.getElementById("send-btn").disabled = false;
     input.focus();
@@ -699,7 +1554,10 @@ async function resetChat() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId }),
   });
-  location.reload();
+  document.getElementById("messages").innerHTML = "";
+  document.body.classList.remove("has-messages");
+  switchTab("chat");
+  document.getElementById("input").focus();
 }
 
 function exportTranscript() {
@@ -711,16 +1569,16 @@ async function loadEvalReport() {
   const res = await fetch("/api/eval");
   if (!res.ok) {
     container.innerHTML = `
-      <div class="welcome">
-        <h2>No benchmark report saved yet</h2>
-        <p>Run <code>python3 eval/benchmark.py --provider ollama --model ministral-3:8b</code> to generate <code>eval/results/latest.json</code> and view the 4-metric scorecard here.</p>
+      <div class="hero-card">
+        <div class="hero-lead" style="font-size:18px;">No benchmark report saved yet</div>
+        <div style="font-size:13.5px;color:var(--muted);">Run <code>python3 eval/benchmark.py --provider ollama --model ministral-3:8b</code> to populate this scorecard.</div>
       </div>`;
     return;
   }
   const rep = await res.json();
   const m = rep.metrics;
   const pct = x => (x * 100).toFixed(1) + "%";
-  const badge = ok => `<span class="badge ${ok ? 'ok' : 'err'}">${ok ? 'PASS' : 'FAIL'}</span>`;
+  const badge = ok => `<span class="ev-badge ${ok ? 'ok' : 'err'}">${ok ? 'PASS' : 'FAIL'}</span>`;
 
   const rows = rep.cases.map(c => {
     const fails = Object.entries(c.metrics)
@@ -729,15 +1587,15 @@ async function loadEvalReport() {
       .join("");
     return `
       <tr>
-        <td><code>${escapeHtml(c.case_id)}</code><div style="font-size:11.5px;color:var(--muted);">${escapeHtml(c.category)}</div></td>
+        <td><strong>${escapeHtml(c.case_id)}</strong><div style="font-size:11.5px;color:var(--muted);">${escapeHtml(c.category)}</div></td>
         <td>
           <div>${escapeHtml(c.description)}</div>
-          ${fails ? `<div style="margin-top:4px;font-size:12px;color:var(--err);">${fails}</div>` : ""}
+          ${fails ? `<div style="margin-top:4px;font-size:12px;color:#b91c1c;">${fails}</div>` : ""}
           <details style="margin-top:4px;">
-            <summary style="cursor:pointer;font-size:11.5px;color:var(--muted);">Inspect answer &amp; tool calls (${c.elapsed_s}s)</summary>
-            <div style="margin-top:6px;padding:8px;background:var(--bg);border-radius:6px;font-size:12.5px;">
-              <div><strong>Prompt(s):</strong> ${c.prompts.map(escapeHtml).join(" → ")}</div>
-              <div style="margin-top:6px;">${renderMarkdown((c.answers || []).join("\n\n---\n\n"))}</div>
+            <summary style="cursor:pointer;font-size:11.5px;color:var(--muted);">Inspect answer (${c.elapsed_s}s)</summary>
+            <div style="margin-top:6px;padding:8px 10px;background:rgba(15,17,23,0.03);border-radius:8px;font-size:12.5px;">
+              <div><strong>Prompt:</strong> ${c.prompts.map(escapeHtml).join(" → ")}</div>
+              <div style="margin-top:6px;">${renderMarkdown((c.answers || []).join("\n\n"))}</div>
             </div>
           </details>
         </td>
@@ -750,8 +1608,8 @@ async function loadEvalReport() {
 
   container.innerHTML = `
     <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
-      <h2 style="margin:0;font-size:17px;">Benchmark Scorecard — ${escapeHtml(rep.model_label)}</h2>
-      <span style="font-size:12.5px;color:var(--muted);">Snapshot ${escapeHtml(rep.snapshot_date)} · Run ${escapeHtml(rep.run_at_utc)} · ${rep.total_elapsed_s}s</span>
+      <h2 style="margin:0;font-size:18px;letter-spacing:-0.02em;">Benchmark Scorecard — ${escapeHtml(rep.model_label)}</h2>
+      <span style="font-size:12.5px;color:var(--muted);">Snapshot ${escapeHtml(rep.snapshot_date)} · ${rep.total_elapsed_s}s</span>
     </div>
     <div class="metric-grid">
       <div class="metric-card"><div class="label">Overall (all 4 pass)</div><div class="val">${pct(rep.overall_rate)}</div><div class="sub">${rep.overall_passed} / ${rep.total_cases} cases</div></div>
@@ -761,14 +1619,17 @@ async function loadEvalReport() {
       <div class="metric-card"><div class="label">4. Scientific Judgment</div><div class="val">${pct(m.scientific_judgment.rate)}</div><div class="sub">${m.scientific_judgment.passed} / ${m.scientific_judgment.total}</div></div>
     </div>
     <table class="eval-table">
-      <thead>
-        <tr><th>Case</th><th>Question &amp; Diagnostics</th><th>Tool</th><th>Count</th><th>Faithful</th><th>Judgment</th></tr>
-      </thead>
+      <thead><tr><th>Case</th><th>Question &amp; Diagnostics</th><th>Tool</th><th>Count</th><th>Faithful</th><th>Judgment</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
 }
 
-document.getElementById("input").addEventListener("keydown", e => {
+const textarea = document.getElementById("input");
+textarea.addEventListener("input", () => {
+  textarea.style.height = "auto";
+  textarea.style.height = Math.min(150, textarea.scrollHeight) + "px";
+});
+textarea.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
 init();
@@ -841,6 +1702,7 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/info":
                 self._send_json(
                     {
+                        "name": "Contra",
                         "provider": state.provider,
                         "model": state.llm.model,
                         "snapshot": state.db.get_snapshot_info(),
@@ -867,6 +1729,7 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 asst, lock = state.get_session(sid)
                 with lock:
                     out = {
+                        "name": "Contra",
                         "model": state.llm.model,
                         "provider": state.provider,
                         "snapshot": state.db.get_snapshot_info(),
@@ -874,7 +1737,7 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                     }
                 self._send_json(
                     out,
-                    extra_headers={"Content-Disposition": f'attachment; filename="contrast_transcript_{sid}.json"'},
+                    extra_headers={"Content-Disposition": f'attachment; filename="contra_transcript_{sid}.json"'},
                 )
                 return
 
@@ -911,24 +1774,29 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 asst, lock = state.get_session(sid)
                 t0 = time.monotonic()
                 try:
+                    send_sse("status", {"label": "Querying the ConTraSt database…"})
                     with lock:
                         def _on_tool(tr: ToolTrace) -> None:
                             send_sse(
                                 "tool",
                                 {
                                     "name": tr.name,
-                                    "arguments": tr.arguments,
+                                    "status_label": _TOOL_STATUS_COPY.get(tr.name, "Synthesizing the evidence…"),
                                     "is_error": tr.is_error,
                                     "summary": _summarize_trace(tr),
                                 },
                             )
+                            send_sse("status", {"label": "Synthesizing the evidence…"})
 
                         turn = asst.ask(message, on_tool_call=_on_tool)
+                    visual = build_visual_payload(state.db, turn.tool_traces)
                     elapsed = round(time.monotonic() - t0, 2)
                     send_sse(
                         "answer",
                         {
                             "answer": turn.answer,
+                            "hero": visual["hero"],
+                            "chart": visual["chart"],
                             "rounds": turn.rounds,
                             "elapsed_s": elapsed,
                             "tool_traces": [
@@ -984,7 +1852,7 @@ def run_web_server(
     url = f"http://{host}:{actual_port}"
     if actual_port != port:
         print(f"Port {port} is already in use; bound to {actual_port} instead.")
-    print(f"ConTraSt Research Assistant Web UI ({provider}:{llm.model}, snapshot {db.snapshot_date})")
+    print(f"Contra Web UI ({provider}:{llm.model}, snapshot {db.snapshot_date})")
     print(f"Serving at {url}  (Press Ctrl+C to stop)", flush=True)
     if open_browser:
         webbrowser.open(url)
