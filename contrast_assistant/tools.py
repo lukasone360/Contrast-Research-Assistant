@@ -17,6 +17,9 @@ _OPT_REP = {"type": "string", "enum": _REPORTING_ENUM, "description": "Optional;
 _OPT_TOC = {"type": "string", "enum": _TOC_ENUM, "description": "Optional; omit unless filtering by content/state."}
 _OPT_TD = {"type": "string", "enum": _TD_ENUM, "description": "Optional; omit unless filtering by theory-driven/post-hoc."}
 _OPT_MIN = {"type": "integer", "description": "Optional; omit unless user specifies a minimum count."}
+_CM_ENUM = ["Objective", "Subjective", "Condition Assessment", "State Induction Assessment", "Sleep Monitoring", "None"]
+_OPT_CM = {"type": "string", "enum": _CM_ENUM, "description": "Optional; how consciousness was measured (Objective/Subjective/etc.)."}
+_OPT_MT = {"type": "string", "description": "Optional; neural/analysis measure (BOLD, ERP, Decoding, Connectivity)."}
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -51,8 +54,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "stimulus_modality": {"type": "string"},
                     "stimulus_category": {"type": "string"},
                     "sample_type": {"type": "string"},
-                    "consciousness_measure": {"type": "string"},
-                    "measure_type": {"type": "string"},
+                    "consciousness_measure": _OPT_CM,
+                    "measure_type": _OPT_MT,
                     "finding_family": {"type": "string", "enum": _FF_ENUM},
                     "finding_type": {"type": "string"},
                     "atlas_tag": {"type": "string", "description": "AAL anatomical region tag (fMRI Spatial Areas)."},
@@ -126,8 +129,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "stimulus_modality": {"type": "string"},
                     "stimulus_category": {"type": "string"},
                     "sample_type": {"type": "string"},
-                    "consciousness_measure": {"type": "string"},
-                    "measure_type": {"type": "string"},
+                    "consciousness_measure": _OPT_CM,
+                    "measure_type": _OPT_MT,
                     "finding_family": {"type": "string", "enum": _FF_ENUM},
                     "finding_type": {"type": "string"},
                     "is_ncc": {"type": "boolean"},

@@ -300,6 +300,15 @@ class TestContrastQueryEngine(unittest.TestCase):
         self.assertEqual(tm_p300["non_ncc_experiment_count"], 17)
         self.assertEqual(tm_p300["groups"][0]["non_ncc_experiments"], 17)
 
+        # 9. Passing a consciousness_measure ('Objective') into measure_type returns a guiding ValidationError
+        with self.assertRaises(ValidationError) as ctx:
+            self.db.find_experiments(technique="fMRI", measure_type="Objective")
+        self.assertIn("consciousness_measure='Objective'", ctx.exception.suggestions[0])
+        obj_fmri = self.db.find_experiments(
+            technique="fMRI", type_of_consciousness="content", is_reporting="report", consciousness_measure="Objective"
+        )
+        self.assertEqual(obj_fmri["experiment_count"], 50)
+
 
 if __name__ == "__main__":
     unittest.main()

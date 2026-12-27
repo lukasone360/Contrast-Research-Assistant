@@ -408,6 +408,16 @@ class ContrastDB:
             filters_applied["consciousness_measure"] = cm
 
         if measure_type is not None:
+            cm_map = self._get_vocab_map("consciousness_measures")
+            if measure_type.strip().lower() in cm_map and measure_type.strip().lower() not in self._get_vocab_map("measures"):
+                canon_cm = cm_map[measure_type.strip().lower()]
+                raise ValidationError(
+                    field="measure_type",
+                    value=measure_type,
+                    suggestions=[
+                        f"'{canon_cm}' is a consciousness_measure (how consciousness was measured), NOT a neural measure_type. Retry with consciousness_measure='{canon_cm}'."
+                    ],
+                )
             mt = self._validate_vocab("measure_type", measure_type, "measures")
             clauses.append(
                 "EXISTS (SELECT 1 FROM experiment_measures ms WHERE ms.experiment_id = e.experiment_id AND ms.measure_type = ?)"
