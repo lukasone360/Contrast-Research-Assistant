@@ -65,10 +65,23 @@ class ContrastDB:
         "atlas_tag",
         "task",
         "measure_type",
+        "consciousness_measure",
         "journal",
         "country",
         "sample_type",
     )
+
+    _FINDING_TYPE_SHORTHAND: dict[str, str] = {
+        "early": "Early Components",
+        "early component": "Early Components",
+        "late": "Late Components",
+        "late component": "Late Components",
+        "intermediate": "Intermediate Components",
+        "intermediate component": "Intermediate Components",
+        "prestimulus": "Prestimulus Components",
+        "pre-stimulus": "Prestimulus Components",
+        "prestimulus component": "Prestimulus Components",
+    }
 
     def __init__(self, db_path: Path | str | None = None, data_dir: Path | str = DEFAULT_DATA_DIR):
         self.db_path = Path(db_path) if db_path is not None else resolve_latest_db_path(data_dir)
@@ -155,8 +168,16 @@ class ContrastDB:
         alt = key.replace(" ", "_")
         if alt in vmap:
             return vmap[alt]
+        # Unambiguous temporal component shorthands (e.g. 'early' -> 'Early Components')
+        if category == "finding_types" and key in self._FINDING_TYPE_SHORTHAND:
+            mapped = self._FINDING_TYPE_SHORTHAND[key]
+            if mapped.lower() in vmap:
+                return vmap[mapped.lower()]
         all_vals = list(vmap.values())
-        suggestions = difflib.get_close_matches(value.strip(), all_vals, n=5, cutoff=0.5)
+        prefix_matches = [v for v in all_vals if v.lower().startswith(key)]
+        substr_matches = [v for v in all_vals if key in v.lower() and v not in prefix_matches]
+        close_matches = difflib.get_close_matches(value.strip(), all_vals, n=5, cutoff=0.5)
+        suggestions = list(dict.fromkeys(prefix_matches + substr_matches + close_matches))[:5]
         raise ValidationError(field=field, value=value, allowed_sample=all_vals, suggestions=suggestions)
 
     def _validate_theory(self, field: str, value: str) -> str:
@@ -232,6 +253,7 @@ class ContrastDB:
         atlas_tag: str | None = None,
         atlas_scope: str = "ncc_only",
         is_ncc: bool | None = None,
+        include_non_ncc: bool = False,
         year_min: int | None = None,
         year_max: int | None = None,
         journal: str | None = None,
@@ -410,6 +432,14 @@ class ContrastDB:
             ft_conds.append("ft.is_ncc = ?")
             ft_params.append(1 if is_ncc else 0)
             filters_applied["is_ncc"] = bool(is_ncc)
+        elif (finding_type is not None or finding_family is not None) and atlas_tag is None and not include_non_ncc:
+            ft_conds.append("ft.is_ncc = 1")
+            filters_applied["is_ncc"] = True
+            boundary_notes.append(
+                "Defaulted FindingTag filter to is_NCC=True (positive NCC findings only). Pass include_non_ncc=True or is_ncc=False to inspect non-NCC findings."
+            )
+        elif include_non_ncc and (finding_type is not None or finding_family is not None):
+            filters_applied["include_non_ncc"] = True
 
         if atlas_tag is not None:
             if atlas_scope not in self.ATLAS_SCOPES:
@@ -576,6 +606,38 @@ class ContrastDB:
                     f"Strictly '{rep_val}'-only: {len(exp_ids)} experiments ({len(dois)} papers). "
                     f"0 additional mixed-design ('both') experiments match these same filters."
                 )
+
+        # When FindingTag filter defaulted to is_ncc=True, also report exact non-NCC (is_NCC=False) matches
+        if (
+            (filters.get("finding_type") is not None or filters.get("finding_family") is not None)
+            and filters.get("atlas_tag") is None
+            and filters.get("is_ncc") is None
+            and not filters.get("include_non_ncc")
+        ):
+            non_ncc_filters = {k: v for k, v in filters.items() if k not in ("is_ncc", "include_non_ncc")}
+            nn_clauses, nn_params, _, _ = self._build_experiment_filter_sql(is_ncc=False, **non_ncc_filters)
+            nn_where = f"WHERE {' AND '.join(nn_clauses)}" if nn_clauses else ""
+            nn_rows = self._conn.execute(
+                f"""
+                SELECT DISTINCT e.experiment_id, e.doi
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {nn_where}
+                ORDER BY e.experiment_id ASC
+                """,
+                nn_params,
+            ).fetchall()
+            nn_exp_ids = [r["experiment_id"] for r in nn_rows]
+            nn_dois = list(dict.fromkeys(r["doi"] for r in nn_rows))
+            extra_fields["non_ncc_experiment_count"] = len(nn_exp_ids)
+            extra_fields["non_ncc_paper_count"] = len(nn_dois)
+            if nn_exp_ids:
+                boundary_notes.append(
+                    f"Non-NCC findings (is_NCC=False): this tag also appeared as a non-NCC finding in "
+                    f"{len(nn_exp_ids)} additional experiments ({len(nn_dois)} papers) — mention this in your answer."
+                )
+            else:
+                boundary_notes.append("Non-NCC findings (is_NCC=False): 0 experiments coded this tag as non-NCC under these filters.")
 
         preview = [
             {
@@ -768,18 +830,33 @@ class ContrastDB:
         group_by: str,
         *,
         limit: int = 50,
+        min_experiments: int | None = None,
+        split_by_interpretation: bool = False,
         chart_style: str | None = None,
         **filters: Any,
     ) -> dict[str, Any]:
         """Group matching experiments by an axis, returning exact experiment and distinct paper counts per bucket."""
         if limit is None or limit <= 0:
             limit = 50
+        if min_experiments is not None and int(min_experiments) <= 0:
+            min_experiments = None
         if chart_style is not None and chart_style not in ("bar", "pie"):
             raise ValidationError("chart_style", chart_style, ["bar", "pie"])
         if group_by not in self.GROUP_BY_FIELDS:
             raise ValidationError("group_by", group_by, list(self.GROUP_BY_FIELDS))
 
+        if split_by_interpretation and group_by != "theory_interpretation":
+            return self._summarize_breakdown_by_interpretation(
+                group_by,
+                limit=limit,
+                min_experiments=min_experiments,
+                chart_style=chart_style,
+                **filters,
+            )
+
         clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**filters)
+        if min_experiments is not None:
+            filters_applied["min_experiments"] = int(min_experiments)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
         # Totals before grouping (to distinguish sum-of-buckets from total unique experiments on multi-valued axes)
@@ -845,15 +922,32 @@ class ContrastDB:
         elif group_by == "finding_family":
             join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
             group_expr = "g.family"
+            if filters.get("is_ncc") is not None:
+                extra_clauses.append("g.is_ncc = ?")
+                extra_params.append(1 if filters["is_ncc"] else 0)
+            elif not filters.get("include_non_ncc"):
+                extra_clauses.append("g.is_ncc = 1")
+                filters_applied["is_ncc"] = True
             multi_valued = True
         elif group_by == "finding_type":
             join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
             group_expr = "g.tag_type"
+            if filters_applied.get("finding_family"):
+                extra_clauses.append("g.family = ?")
+                extra_params.append(filters_applied["finding_family"])
+            if filters.get("is_ncc") is not None:
+                extra_clauses.append("g.is_ncc = ?")
+                extra_params.append(1 if filters["is_ncc"] else 0)
+            elif not filters.get("include_non_ncc"):
+                extra_clauses.append("g.is_ncc = 1")
+                filters_applied["is_ncc"] = True
             multi_valued = True
         elif group_by == "atlas_tag":
             join_sql = "JOIN finding_tag_atlas_tags g ON g.experiment_id = e.experiment_id"
             group_expr = "g.atlas_tag"
-            if filters.get("is_ncc") is True or filters_applied.get("atlas_scope") == "ncc_only":
+            if filters.get("is_ncc") is False or filters_applied.get("atlas_scope") == "any_fmri_tag":
+                pass
+            else:
                 extra_clauses.append("g.is_ncc = 1")
             multi_valued = True
         elif group_by == "task":
@@ -862,6 +956,10 @@ class ContrastDB:
             multi_valued = True
         elif group_by == "measure_type":
             join_sql = "JOIN experiment_measures g ON g.experiment_id = e.experiment_id"
+            group_expr = "g.measure_type"
+            multi_valued = True
+        elif group_by == "consciousness_measure":
+            join_sql = "JOIN experiment_consciousness_measures g ON g.experiment_id = e.experiment_id"
             group_expr = "g.measure_type"
             multi_valued = True
         elif group_by == "country":
@@ -894,9 +992,15 @@ class ContrastDB:
                 b["dois"].add(r["doi"])
             rows = [
                 {"bucket": k, "exp_cnt": len(v["exps"]), "paper_cnt": len(v["dois"])}
-                for k, v in sorted(j_buckets.items(), key=lambda kv: (-len(kv[1]["exps"]), kv[0]))[:limit]
-            ]
+                for k, v in sorted(j_buckets.items(), key=lambda kv: (-len(kv[1]["exps"]), kv[0]))
+                if min_experiments is None or len(v["exps"]) >= int(min_experiments)
+            ][:limit]
         else:
+            having_sql = ""
+            having_params: list[Any] = []
+            if min_experiments is not None:
+                having_sql = "HAVING COUNT(DISTINCT e.experiment_id) >= ?"
+                having_params.append(int(min_experiments))
             rows = self._conn.execute(
                 f"""
                 SELECT {group_expr} AS bucket,
@@ -907,10 +1011,11 @@ class ContrastDB:
                 {join_sql}
                 {full_where}
                 GROUP BY bucket
+                {having_sql}
                 ORDER BY {order_sql}
                 LIMIT ?
                 """,
-                [*params, *extra_params, limit],
+                [*params, *extra_params, *having_params, limit],
             ).fetchall()
 
         if multi_valued:
@@ -945,7 +1050,62 @@ class ContrastDB:
                     f"Strictly '{rep_val}'-only ({tot['exp_cnt']} experiments). 0 mixed-design ('both') experiments match these filters."
                 )
 
+        # When grouping finding_type/finding_family with default is_ncc=True, compute exact per-bucket non-NCC counts
+        non_ncc_by_bucket: dict[str, tuple[int, int]] = {}
+        if (
+            group_by in ("finding_type", "finding_family")
+            and filters.get("is_ncc") is None
+            and not filters.get("include_non_ncc")
+        ):
+            nn_extra_clauses = [c for c in extra_clauses if c != "g.is_ncc = 1"]
+            nn_extra_params = list(extra_params)
+            nn_clauses_all = list(clauses) + nn_extra_clauses + ["g.is_ncc = 0"]
+            nn_where_sql = f"WHERE {' AND '.join(nn_clauses_all)}"
+            nn_rows = self._conn.execute(
+                f"""
+                SELECT {group_expr} AS bucket,
+                       COUNT(DISTINCT e.experiment_id) AS exp_cnt,
+                       COUNT(DISTINCT e.doi) AS paper_cnt
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {join_sql}
+                {nn_where_sql}
+                GROUP BY bucket
+                """,
+                [*params, *nn_extra_params],
+            ).fetchall()
+            non_ncc_by_bucket = {str(r["bucket"]): (int(r["exp_cnt"]), int(r["paper_cnt"])) for r in nn_rows}
+            nn_tot = self._conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT e.experiment_id) AS exp_cnt, COUNT(DISTINCT e.doi) AS paper_cnt
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {join_sql}
+                {nn_where_sql}
+                """,
+                [*params, *nn_extra_params],
+            ).fetchone()
+            boundary_notes.append(
+                f"Defaulted to is_NCC=True (positive NCC findings only). Under these filters, "
+                f"{nn_tot['exp_cnt']} experiments ({nn_tot['paper_cnt']} papers) also contain non-NCC (is_NCC=False) finding tags "
+                f"(per-tag counts are given in each bucket's 'non_ncc_experiments')."
+            )
+
         tot_exp = tot["exp_cnt"] or 0
+        buckets_out: list[dict[str, Any]] = []
+        for r in rows:
+            b_dict: dict[str, Any] = {
+                "value": r["bucket"],
+                "experiment_count": r["exp_cnt"],
+                "paper_count": r["paper_cnt"],
+                "percentage": round(100.0 * r["exp_cnt"] / tot_exp, 1) if tot_exp else 0.0,
+            }
+            if non_ncc_by_bucket:
+                nn_e, nn_p = non_ncc_by_bucket.get(str(r["bucket"]), (0, 0))
+                b_dict["non_ncc_experiments"] = nn_e
+                b_dict["non_ncc_papers"] = nn_p
+            buckets_out.append(b_dict)
+
         out: dict[str, Any] = {
             "snapshot_date": self.snapshot_date,
             "group_by": group_by,
@@ -953,15 +1113,98 @@ class ContrastDB:
             "total_experiment_count": tot_exp,
             "filters_applied": filters_applied,
             "boundary_notes": boundary_notes,
-            "buckets": [
+            "buckets": buckets_out,
+        }
+        if group_by == "atlas_tag":
+            at_tot = self._conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT e.experiment_id) AS exp_cnt, COUNT(DISTINCT e.doi) AS paper_cnt
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {join_sql}
+                {full_where}
+                """,
+                [*params, *extra_params],
+            ).fetchone()
+            out["atlas_tagged_experiment_count"] = at_tot["exp_cnt"] or 0
+            out["atlas_tagged_paper_count"] = at_tot["paper_cnt"] or 0
+            boundary_notes.append(
+                f"fMRI Spatial Areas AAL atlas tags: {out['atlas_tagged_experiment_count']} experiments "
+                f"({out['atlas_tagged_paper_count']} papers) have coded atlas_tags under these filters."
+            )
+        if chart_style:
+            out["chart_style"] = chart_style
+        return out
+
+    def _summarize_breakdown_by_interpretation(
+        self,
+        group_by: str,
+        *,
+        limit: int = 50,
+        min_experiments: int | None = None,
+        chart_style: str | None = None,
+        **filters: Any,
+    ) -> dict[str, Any]:
+        """Split a parameter breakdown side-by-side into supporting ('pro') vs challenging ('challenges') counts."""
+        clean_filters = {k: v for k, v in filters.items() if k != "interpretation_relation" and v is not None}
+        pro_bd = self.summarize_breakdown(
+            group_by=group_by,
+            limit=200,
+            interpretation_relation="pro",
+            **clean_filters,
+        )
+        chal_bd = self.summarize_breakdown(
+            group_by=group_by,
+            limit=200,
+            interpretation_relation="challenges",
+            **clean_filters,
+        )
+        pro_map = {b["value"]: b for b in pro_bd["buckets"]}
+        chal_map = {b["value"]: b for b in chal_bd["buckets"]}
+        all_vals = list(dict.fromkeys([*pro_map.keys(), *chal_map.keys()]))
+
+        combined: list[dict[str, Any]] = []
+        for val in all_vals:
+            pb = pro_map.get(val)
+            cb = chal_map.get(val)
+            p_exp = pb["experiment_count"] if pb else 0
+            p_pap = pb["paper_count"] if pb else 0
+            c_exp = cb["experiment_count"] if cb else 0
+            c_pap = cb["paper_count"] if cb else 0
+            tot_exp = p_exp + c_exp
+            if min_experiments is not None and tot_exp < int(min_experiments):
+                continue
+            combined.append(
                 {
-                    "value": r["bucket"],
-                    "experiment_count": r["exp_cnt"],
-                    "paper_count": r["paper_cnt"],
-                    "percentage": round(100.0 * r["exp_cnt"] / tot_exp, 1) if tot_exp else 0.0,
+                    "value": val,
+                    "experiment_count": tot_exp,
+                    "paper_count": p_pap + c_pap,
+                    "pro": {"experiments": p_exp, "papers": p_pap},
+                    "challenges": {"experiments": c_exp, "papers": c_pap},
                 }
-                for r in rows
-            ],
+            )
+        combined.sort(key=lambda x: (-x["experiment_count"], x["value"]))
+        combined = combined[:limit]
+
+        applied = dict(pro_bd["filters_applied"])
+        applied.pop("interpretation_relation", None)
+        if min_experiments is not None:
+            applied["min_experiments"] = int(min_experiments)
+
+        out: dict[str, Any] = {
+            "snapshot_date": self.snapshot_date,
+            "group_by": group_by,
+            "split_by_interpretation": True,
+            "pro_total_experiments": pro_bd["total_experiment_count"],
+            "pro_total_papers": pro_bd["total_paper_count"],
+            "challenges_total_experiments": chal_bd["total_experiment_count"],
+            "challenges_total_papers": chal_bd["total_paper_count"],
+            "filters_applied": applied,
+            "boundary_notes": [
+                f"Side-by-side 'pro' vs 'challenges' split across '{group_by}' (ConTraSt Parameter Distribution Bar)."
+            ]
+            + [n for n in pro_bd["boundary_notes"] if "multi-valued" in n or "Strictly" in n],
+            "buckets": combined,
         }
         if chart_style:
             out["chart_style"] = chart_style
@@ -970,9 +1213,31 @@ class ContrastDB:
     def compare_groups(
         self,
         compare_by: str,
+        *,
+        split_by_interpretation: bool = False,
+        min_experiments: int | None = None,
+        limit: int = 50,
         **filters: Any,
     ) -> dict[str, Any]:
         """Side-by-side comparison across a key dimension (e.g., is_reporting or theory_interpretation) under shared filters."""
+        if compare_by == "interpretation_relation":
+            clean_filters = {k: v for k, v in filters.items() if k != "interpretation_relation" and v is not None}
+            pro_res = self.find_experiments(interpretation_relation="pro", limit=1, **clean_filters)
+            chal_res = self.find_experiments(interpretation_relation="challenges", limit=1, **clean_filters)
+            return {
+                "snapshot_date": self.snapshot_date,
+                "compare_by": "interpretation_relation",
+                "filters_applied": clean_filters,
+                "boundary_notes": [
+                    "Overall supporting ('pro') vs challenging ('challenges') counts under these filters. "
+                    "To split a specific parameter (like finding_type, technique, task, or is_reporting) by pro vs challenges, "
+                    "call summarize_breakdown(group_by=<parameter>, split_by_interpretation=True, ...)."
+                ],
+                "buckets": [
+                    {"value": "pro", "experiment_count": pro_res["experiment_count"], "paper_count": pro_res["paper_count"]},
+                    {"value": "challenges", "experiment_count": chal_res["experiment_count"], "paper_count": chal_res["paper_count"]},
+                ],
+            }
         if compare_by == "theory_interpretation":
             # Provide structured pro vs challenges per theory
             clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**filters)
@@ -1006,7 +1271,13 @@ class ContrastDB:
                 "comparison": list(by_theory.values()),
             }
 
-        return self.summarize_breakdown(group_by=compare_by, **filters)
+        return self.summarize_breakdown(
+            group_by=compare_by,
+            split_by_interpretation=split_by_interpretation,
+            min_experiments=min_experiments,
+            limit=limit,
+            **filters,
+        )
 
     THEORY_COMPARE_PARAMETERS = (
         "technique",
@@ -1022,6 +1293,7 @@ class ContrastDB:
         "atlas_tag",
         "task",
         "measure_type",
+        "consciousness_measure",
         "sample_type",
         "journal",
         "country",
@@ -1034,6 +1306,16 @@ class ContrastDB:
         "is_reporting",
         "type_of_consciousness",
         "technique",
+        "finding_type",
+        "task",
+        "paradigm_family",
+        "measure_type",
+        "consciousness_measure",
+        "stimulus_modality",
+        "stimulus_category",
+        "sample_type",
+        "journal",
+        "country",
     )
 
     SIGNAL_GROUP_BY = (
@@ -1050,6 +1332,7 @@ class ContrastDB:
         *,
         interpretation_relation: str = "pro",
         limit: int = 8,
+        min_experiments: int | None = None,
         **filters: Any,
     ) -> dict[str, Any]:
         """Cross-tabulate a parameter across the four consciousness theories (ConTraSt 'Theories Comparison' department)."""
@@ -1058,6 +1341,8 @@ class ContrastDB:
         rel = self._validate_vocab("interpretation_relation", interpretation_relation, "interpretation_relations")
         if limit is None or limit <= 0:
             limit = 8
+        if min_experiments is not None and int(min_experiments) <= 0:
+            min_experiments = None
 
         clean_filters = {
             k: v for k, v in filters.items()
@@ -1080,8 +1365,10 @@ class ContrastDB:
                 cat_totals[b["value"]] = cat_totals.get(b["value"], 0) + b["experiment_count"]
 
         top_categories = [
-            k for k, _ in sorted(cat_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-        ]
+            k
+            for k, total_cnt in sorted(cat_totals.items(), key=lambda kv: (-kv[1], kv[0]))
+            if min_experiments is None or total_cnt >= int(min_experiments)
+        ][:limit]
 
         rows: list[dict[str, Any]] = []
         for th in theories:
@@ -1128,6 +1415,7 @@ class ContrastDB:
         cumulative: bool = False,
         interpretation_relation: str = "pro",
         top_n: int = 6,
+        min_experiments: int | None = None,
         **filters: Any,
     ) -> dict[str, Any]:
         """Annual and cumulative publication trends over time (ConTraSt 'Trends Over Time' & 'Theory-Driven' departments)."""
@@ -1135,6 +1423,8 @@ class ContrastDB:
             raise ValidationError("series_by", series_by, list(self.TREND_SERIES_BY))
         if top_n is None or top_n <= 0:
             top_n = 6
+        if min_experiments is not None and int(min_experiments) <= 0:
+            min_experiments = None
 
         clean_filters = {k: v for k, v in filters.items() if v is not None}
         if series_by == "theory_interpretation":
@@ -1144,6 +1434,8 @@ class ContrastDB:
             rel = None
 
         clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**clean_filters)
+        if min_experiments is not None:
+            filters_applied["min_experiments"] = int(min_experiments)
         clauses.append("s.year IS NOT NULL")
 
         join_sql = ""
@@ -1164,6 +1456,45 @@ class ContrastDB:
         elif series_by == "technique":
             join_sql = "JOIN experiment_techniques g ON g.experiment_id = e.experiment_id"
             series_expr = "g.technique"
+        elif series_by == "finding_type":
+            join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.tag_type"
+            if filters_applied.get("finding_family"):
+                extra_clauses.append("g.family = ?")
+                extra_params.append(filters_applied["finding_family"])
+            if filters.get("is_ncc") is not None:
+                extra_clauses.append("g.is_ncc = ?")
+                extra_params.append(1 if filters["is_ncc"] else 0)
+            elif not filters.get("include_non_ncc"):
+                extra_clauses.append("g.is_ncc = 1")
+                filters_applied["is_ncc"] = True
+        elif series_by == "task":
+            join_sql = "JOIN experiment_tasks g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.task"
+        elif series_by == "paradigm_family":
+            join_sql = "JOIN experiment_paradigms g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.paradigm_family"
+        elif series_by == "measure_type":
+            join_sql = "JOIN experiment_measures g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.measure_type"
+        elif series_by == "consciousness_measure":
+            join_sql = "JOIN experiment_consciousness_measures g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.measure_type"
+        elif series_by == "stimulus_modality":
+            join_sql = "JOIN experiment_stimuli g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.modality"
+            extra_clauses.append("g.modality IS NOT NULL AND g.modality != ''")
+        elif series_by == "stimulus_category":
+            join_sql = "JOIN experiment_stimuli g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.category"
+        elif series_by == "sample_type":
+            join_sql = "JOIN experiment_samples g ON g.experiment_id = e.experiment_id"
+            series_expr = "g.sample_type"
+        elif series_by == "journal":
+            series_expr = "s.journal"
+        elif series_by == "country":
+            join_sql = "JOIN study_countries g ON g.doi = s.doi"
+            series_expr = "g.country"
 
         where_sql = f"WHERE {' AND '.join(clauses + extra_clauses)}"
         rows = self._conn.execute(
@@ -1202,7 +1533,11 @@ class ContrastDB:
             by_series.setdefault(s_name, {})[yr] = cnt
             series_totals[s_name] = series_totals.get(s_name, 0) + cnt
 
-        ordered_names = [k for k, _ in sorted(series_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:top_n]]
+        ordered_names = [
+            k
+            for k, total_cnt in sorted(series_totals.items(), key=lambda kv: (-kv[1], kv[0]))
+            if min_experiments is None or total_cnt >= int(min_experiments)
+        ][:top_n]
 
         series_out: list[dict[str, Any]] = []
         for s_name in ordered_names:
@@ -1280,22 +1615,74 @@ class ContrastDB:
 
         exp_filters = dict(filters)
         ft_finding_type = exp_filters.pop("finding_type", None)
+        ft_finding_types = exp_filters.pop("finding_types", None)
+        ft_techniques = exp_filters.pop("techniques", None)
         ft_is_ncc = exp_filters.pop("is_ncc", None)
+        ft_include_non_ncc = bool(exp_filters.pop("include_non_ncc", False))
         ft_rel = exp_filters.get("interpretation_relation")
 
-        if ft_finding_type is not None:
-            val = self._validate_vocab("finding_type", str(ft_finding_type), "finding_types")
-            ft_clauses.append("ft.tag_type = ?")
-            ft_params.append(val)
-        if ft_is_ncc is not None:
+        # Default to is_ncc=True (positive NCC findings) unless grouping by is_ncc or caller opted into non-NCC
+        defaulted_ncc_true = (ft_is_ncc is None) and (not ft_include_non_ncc) and (group_by != "is_ncc")
+        effective_is_ncc: bool | None = True if defaulted_ncc_true else ft_is_ncc
+
+        # Support single string OR list for finding_type / finding_types
+        raw_ft_list: list[str] = []
+        if isinstance(ft_finding_type, list):
+            raw_ft_list.extend(str(x) for x in ft_finding_type if x)
+        elif ft_finding_type is not None:
+            raw_ft_list.append(str(ft_finding_type))
+        if isinstance(ft_finding_types, list):
+            raw_ft_list.extend(str(x) for x in ft_finding_types if x)
+        elif ft_finding_types is not None:
+            raw_ft_list.append(str(ft_finding_types))
+
+        validated_fts: list[str] = []
+        if raw_ft_list:
+            for item in raw_ft_list:
+                validated_fts.append(self._validate_vocab("finding_type", item, "finding_types"))
+            validated_fts = list(dict.fromkeys(validated_fts))
+            placeholders = ", ".join("?" for _ in validated_fts)
+            ft_clauses.append(f"ft.tag_type IN ({placeholders})")
+            ft_params.extend(validated_fts)
+
+        # Support single string OR list for technique / techniques
+        raw_tech_list: list[str] = []
+        single_tech = exp_filters.get("technique")
+        if isinstance(single_tech, list):
+            exp_filters.pop("technique")
+            raw_tech_list.extend(str(x) for x in single_tech if x)
+        if isinstance(ft_techniques, list):
+            raw_tech_list.extend(str(x) for x in ft_techniques if x)
+        elif ft_techniques is not None:
+            raw_tech_list.append(str(ft_techniques))
+        validated_techs: list[str] = []
+        if raw_tech_list:
+            if "technique" in exp_filters and isinstance(exp_filters["technique"], str):
+                raw_tech_list.insert(0, exp_filters.pop("technique"))
+            for item in raw_tech_list:
+                validated_techs.append(self._validate_vocab("technique", item, "techniques"))
+            validated_techs = list(dict.fromkeys(validated_techs))
+
+        base_ft_clauses = list(ft_clauses)
+        base_ft_params = list(ft_params)
+        if effective_is_ncc is not None:
             ft_clauses.append("ft.is_ncc = ?")
-            ft_params.append(1 if ft_is_ncc else 0)
+            ft_params.append(1 if effective_is_ncc else 0)
 
         clauses, params, filters_applied, boundary_notes = self._build_experiment_filter_sql(**exp_filters)
-        if ft_finding_type is not None:
-            filters_applied["finding_type"] = val
-        if ft_is_ncc is not None:
-            filters_applied["is_ncc"] = bool(ft_is_ncc)
+        if validated_fts:
+            filters_applied["finding_type"] = validated_fts[0] if len(validated_fts) == 1 else validated_fts
+        if validated_techs:
+            placeholders = ", ".join("?" for _ in validated_techs)
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM experiment_techniques et WHERE et.experiment_id = e.experiment_id AND et.technique IN ({placeholders}))"
+            )
+            params.extend(validated_techs)
+            filters_applied["technique"] = validated_techs[0] if len(validated_techs) == 1 else validated_techs
+        if effective_is_ncc is not None:
+            filters_applied["is_ncc"] = bool(effective_is_ncc)
+        elif ft_include_non_ncc:
+            filters_applied["include_non_ncc"] = True
 
         join_sql = "JOIN finding_tags ft ON ft.experiment_id = e.experiment_id"
         group_expr = "ft.tag_type"
@@ -1352,26 +1739,76 @@ class ContrastDB:
             bucket["lows"].append(lo)
             bucket["highs"].append(hi)
 
+        # When defaulted to is_ncc=True, also compute exact non-NCC (is_NCC=False) counts per group
+        nn_by_group: dict[str, tuple[int, int]] = {}
+        nn_total_exps: set[int] = set()
+        nn_total_dois: set[str] = set()
+        if defaulted_ncc_true:
+            nn_ft_clauses = base_ft_clauses + ["ft.is_ncc = 0"]
+            nn_ft_params = list(base_ft_params)
+            nn_where_sql = f"WHERE {' AND '.join(clauses + nn_ft_clauses + extra_clauses)}"
+            nn_rows = self._conn.execute(
+                f"""
+                SELECT {group_expr} AS grp, e.experiment_id, e.doi
+                FROM experiments e
+                JOIN studies s ON s.doi = e.doi
+                {join_sql}
+                {nn_where_sql}
+                """,
+                [*params, *nn_ft_params, *extra_params],
+            ).fetchall()
+            tmp_nn: dict[str, dict[str, set[Any]]] = {}
+            for r in nn_rows:
+                g = str(r["grp"])
+                eid = int(r["experiment_id"])
+                doi = str(r["doi"])
+                nn_total_exps.add(eid)
+                nn_total_dois.add(doi)
+                slot = tmp_nn.setdefault(g, {"exps": set(), "dois": set()})
+                slot["exps"].add(eid)
+                slot["dois"].add(doi)
+            nn_by_group = {g: (len(d["exps"]), len(d["dois"])) for g, d in tmp_nn.items()}
+
         groups_out: list[dict[str, Any]] = []
         for g, data in sorted(grouped.items(), key=lambda kv: (-len(kv[1]["exps"]), kv[0]))[:limit]:
             lo_q25, lo_med, lo_q75 = self._quantiles(data["lows"])
             hi_q25, hi_med, hi_q75 = self._quantiles(data["highs"])
-            groups_out.append(
-                {
-                    "group": g,
-                    "experiment_count": len(data["exps"]),
-                    "paper_count": len(data["dois"]),
-                    "tag_count": len(data["lows"]),
-                    "start_min": round(min(data["lows"]), 1),
-                    "start_q25": lo_q25,
-                    "start_median": lo_med,
-                    "start_mean": round(sum(data["lows"]) / len(data["lows"]), 1),
-                    "end_median": hi_med,
-                    "end_q75": hi_q75,
-                    "end_mean": round(sum(data["highs"]) / len(data["highs"]), 1),
-                    "end_max": round(max(data["highs"]), 1),
-                }
-            )
+            g_dict: dict[str, Any] = {
+                "group": g,
+                "experiment_count": len(data["exps"]),
+                "paper_count": len(data["dois"]),
+                "tag_count": len(data["lows"]),
+                "start_min": round(min(data["lows"]), 1),
+                "start_q25": lo_q25,
+                "start_median": lo_med,
+                "start_mean": round(sum(data["lows"]) / len(data["lows"]), 1),
+                "end_median": hi_med,
+                "end_q75": hi_q75,
+                "end_mean": round(sum(data["highs"]) / len(data["highs"]), 1),
+                "end_max": round(max(data["highs"]), 1),
+            }
+            if defaulted_ncc_true:
+                nn_e, nn_p = nn_by_group.get(g, (0, 0))
+                g_dict["non_ncc_experiments"] = nn_e
+                g_dict["non_ncc_papers"] = nn_p
+            groups_out.append(g_dict)
+
+        extra_ncc_fields: dict[str, Any] = {}
+        if defaulted_ncc_true:
+            extra_ncc_fields["non_ncc_experiment_count"] = len(nn_total_exps)
+            extra_ncc_fields["non_ncc_paper_count"] = len(nn_total_dois)
+            if nn_total_exps:
+                nn_summary = ", ".join(
+                    f"{g} ({e} exp)" for g, (e, _p) in sorted(nn_by_group.items(), key=lambda kv: (-kv[1][0], kv[0]))[:6]
+                )
+                boundary_notes.append(
+                    f"Defaulted to is_NCC=True (positive NCC findings). Separate non-NCC (is_NCC=False) findings also appeared in "
+                    f"{len(nn_total_exps)} experiments ({len(nn_total_dois)} papers): {nn_summary} — disclose these separate non-NCC counts in your answer."
+                )
+            else:
+                boundary_notes.append(
+                    "Defaulted to is_NCC=True (positive NCC findings). 0 non-NCC (is_NCC=False) experiments matched these filters."
+                )
 
         return {
             "snapshot_date": self.snapshot_date,
@@ -1381,6 +1818,7 @@ class ContrastDB:
             "total_experiment_count": len(all_exps),
             "total_paper_count": len(all_dois),
             "total_tag_count": len(raw_rows),
+            **extra_ncc_fields,
             "filters_applied": filters_applied,
             "groups": groups_out,
             "boundary_notes": boundary_notes
@@ -1430,11 +1868,16 @@ class ContrastDB:
         website_both_mode: bool = False,
         interpretation_relation: str = "pro",
         limit: int = 12,
+        min_experiments: int | None = None,
         **filters: Any,
     ) -> dict[str, Any]:
         """Exact 2-ring ConTraSt 'Parameters Distribution Pie' sunburst: inner=parameter, outer=theory combinations."""
         if parameter not in self.GROUP_BY_FIELDS or parameter in ("year", "theory_interpretation"):
             return {"parameter": parameter, "items": []}
+        if limit is None or limit <= 0:
+            limit = 12
+        if min_experiments is not None and int(min_experiments) <= 0:
+            min_experiments = None
 
         # Replicate ConTraSt website toggle semantics when website_both_mode=True
         eff_filters = dict(filters)
@@ -1479,6 +1922,10 @@ class ContrastDB:
         elif parameter == "finding_type":
             join_sql = "JOIN finding_tags g ON g.experiment_id = e.experiment_id"
             param_expr = "g.tag_type"
+            if filters.get("is_ncc") is not None:
+                extra_clauses.append("g.is_ncc = 1" if filters["is_ncc"] else "g.is_ncc = 0")
+            elif not filters.get("include_non_ncc"):
+                extra_clauses.append("g.is_ncc = 1")
         elif parameter == "atlas_tag":
             join_sql = "JOIN finding_tag_atlas_tags g ON g.experiment_id = e.experiment_id"
             param_expr = "g.atlas_tag"
@@ -1489,6 +1936,9 @@ class ContrastDB:
             param_expr = "g.task"
         elif parameter == "measure_type":
             join_sql = "JOIN experiment_measures g ON g.experiment_id = e.experiment_id"
+            param_expr = "g.measure_type"
+        elif parameter == "consciousness_measure":
+            join_sql = "JOIN experiment_consciousness_measures g ON g.experiment_id = e.experiment_id"
             param_expr = "g.measure_type"
         elif parameter == "country":
             join_sql = "JOIN study_countries g ON g.doi = s.doi"
@@ -1545,11 +1995,15 @@ class ContrastDB:
                 "total": sum(c["experiments"] for c in combos),
                 "children": sorted(combos, key=lambda x: (-x["experiments"], x["theory_combo"])),
             }
-            for pv, combos in sorted(by_param.items(), key=lambda kv: (-sum(c["experiments"] for c in kv[1]), kv[0]))[:limit]
-        ]
+            for pv, combos in sorted(by_param.items(), key=lambda kv: (-sum(c["experiments"] for c in kv[1]), kv[0]))
+            if min_experiments is None or sum(c["experiments"] for c in combos) >= int(min_experiments)
+        ][:limit]
         return {
+            "snapshot_date": self.snapshot_date,
             "parameter": parameter,
+            "interpretation_relation": rel,
             "website_both_mode": website_both_mode,
+            "filters_applied": filters_applied,
             "items": items,
         }
 

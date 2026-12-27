@@ -201,12 +201,18 @@ class TestContrastQueryEngine(unittest.TestCase):
         self.assertEqual(tm_map["FOT"]["start_median"], 180.0)
         self.assertEqual(tm_map["GNW"]["start_median"], 250.0)
 
-        # 5. Frequencies (Hz)
+        # 5. Frequencies (Hz) — defaults to is_ncc=True and discloses non-NCC counts
         fr = self.db.get_frequencies(group_by="finding_type")
         self.assertEqual(fr["unit"], "Hz")
         fr_map = {g["group"]: g for g in fr["groups"]}
-        self.assertEqual(fr_map["Alpha"]["experiment_count"], 65)
-        self.assertEqual(fr_map["Gamma"]["experiment_count"], 48)
+        self.assertEqual(fr_map["Alpha"]["experiment_count"], 61)
+        self.assertEqual(fr_map["Alpha"]["non_ncc_experiments"], 5)
+        self.assertEqual(fr_map["Gamma"]["experiment_count"], 42)
+        self.assertEqual(fr_map["Gamma"]["non_ncc_experiments"], 11)
+        fr_all = self.db.get_frequencies(group_by="finding_type", include_non_ncc=True)
+        fr_all_map = {g["group"]: g for g in fr_all["groups"]}
+        self.assertEqual(fr_all_map["Alpha"]["experiment_count"], 65)
+        self.assertEqual(fr_all_map["Gamma"]["experiment_count"], 48)
 
         # 6. Percentages on summarize_breakdown & 2-ring Sunburst exact website parity
         rep_bd = self.db.summarize_breakdown("is_reporting", chart_style="pie")
@@ -224,6 +230,75 @@ class TestContrastQueryEngine(unittest.TestCase):
         self.assertEqual(by_tech["fMRI"]["FOT"], 8)
         self.assertEqual(by_tech["fMRI"]["IIT"], 4)
         self.assertEqual(by_tech["Intracranial EEG"]["GWT"], 6)
+
+    def test_unified_website_eval_patch_capabilities(self) -> None:
+        # 1. consciousness_measure group_by (FQ-11)
+        cm = self.db.summarize_breakdown("consciousness_measure", is_reporting="no_report")
+        cm_vals = {b["value"] for b in cm["buckets"]}
+        self.assertTrue(cm_vals & {"None", "Objective", "Subjective", "Both"})
+
+        # 2. finding_family join filter bug fix (FR-03: no non-Frequency tags like Global Synchronization)
+        fr_bd = self.db.summarize_breakdown("finding_type", technique="EEG", finding_family="Frequency")
+        fr_tags = {b["value"] for b in fr_bd["buckets"]}
+        self.assertNotIn("Global Synchronization", fr_tags)
+        self.assertTrue({"Alpha", "Beta", "Gamma", "Theta", "Delta"}.issubset(fr_tags))
+
+        # 3. min_experiments threshold filtering (FQ-12, JN-09, TOT-09)
+        j_min5 = self.db.summarize_breakdown("journal", min_experiments=5)
+        self.assertTrue(all(b["experiment_count"] >= 5 for b in j_min5["buckets"]))
+        self.assertGreater(len(j_min5["buckets"]), 0)
+
+        # 4. split_by_interpretation 1-call Parameter Distribution Bar (PDB-01, PDB-03, PDB-06)
+        pdb = self.db.summarize_breakdown("finding_type", theory_interpretation="GNW", split_by_interpretation=True, limit=10)
+        self.assertTrue(pdb["split_by_interpretation"])
+        self.assertEqual(pdb["pro_total_experiments"], 244)
+        self.assertEqual(pdb["challenges_total_experiments"], 57)
+        frontal = next(b for b in pdb["buckets"] if b["value"] == "Frontal")
+        self.assertGreater(frontal["pro"]["experiments"], 100)
+        self.assertGreater(frontal["challenges"]["experiments"], 10)
+
+        # compare_groups(compare_by='interpretation_relation') returns clean pro/challenges counts
+        rel_cmp = self.db.compare_groups("interpretation_relation", theory_interpretation="GNW")
+        rel_map = {b["value"]: b["experiment_count"] for b in rel_cmp["buckets"]}
+        self.assertEqual(rel_map, {"pro": 244, "challenges": 57})
+
+        # 5. Expanded get_trends_over_time axes (TOT-01, TOT-04, TOT-06, TOT-07, TOT-10)
+        for axis in ("finding_type", "task", "paradigm_family", "measure_type", "stimulus_modality"):
+            tr = self.db.get_trends_over_time(series_by=axis, cumulative=True, min_experiments=10)
+            self.assertGreater(len(tr["series"]), 0, f"empty trend for {axis}")
+            self.assertTrue(all(s["total_experiments"] >= 10 for s in tr["series"]))
+
+        # 6. Multi-value finding_types + prefix shorthand resolution in get_timings (TM-05, TM-07, TM-08)
+        tm_multi = self.db.get_timings(finding_types=["early", "P1"], type_of_consciousness="content")
+        tm_groups = {g["group"] for g in tm_multi["groups"]}
+        self.assertEqual(tm_groups, {"Early Components", "P1"})
+
+        tm_pre = self.db.get_timings(finding_types=["prestimulus", "CNV"])
+        self.assertIn("Prestimulus Components", {g["group"] for g in tm_pre["groups"]})
+
+        tm_empty = self.db.get_timings(technique="Intracranial EEG", finding_types=["N170", "N2pc", "N1"])
+        self.assertEqual(tm_empty["total_experiment_count"], 0)
+
+        # 7. atlas_tag breakdown exposes exact atlas_tagged_experiment_count (AF-01)
+        af = self.db.summarize_breakdown("atlas_tag", theory_interpretation="GNW", interpretation_relation="pro")
+        self.assertEqual(af["atlas_tagged_experiment_count"], 68)
+        self.assertEqual(af["atlas_tagged_paper_count"], 64)
+
+        # 8. is_ncc=True default + non-NCC disclosure across find_experiments, summarize_breakdown, and get_timings
+        p300_ncc = self.db.find_experiments(finding_type="P300")
+        self.assertEqual(p300_ncc["experiment_count"], 75)
+        self.assertEqual(p300_ncc["non_ncc_experiment_count"], 19)
+        self.assertEqual(self.db.find_experiments(finding_type="P300", include_non_ncc=True)["experiment_count"], 93)
+
+        ft_bd = self.db.summarize_breakdown("finding_type", limit=5)
+        post = next(b for b in ft_bd["buckets"] if b["value"] == "Posterior")
+        self.assertEqual(post["experiment_count"], 199)
+        self.assertGreater(post["non_ncc_experiments"], 0)
+
+        tm_p300 = self.db.get_timings(technique="EEG", finding_type="P300")
+        self.assertEqual(tm_p300["total_experiment_count"], 69)
+        self.assertEqual(tm_p300["non_ncc_experiment_count"], 17)
+        self.assertEqual(tm_p300["groups"][0]["non_ncc_experiments"], 17)
 
 
 if __name__ == "__main__":

@@ -671,6 +671,54 @@ def build_visual_payload(db: ContrastDB, traces: list[ToolTrace]) -> dict[str, A
                     chart["lobe_items"] = _aggregate_lobes(items)
                     chart["has_lobe_toggle"] = True
 
+    elif primary.name == "get_parameter_sunburst":
+        axis = res.get("parameter") or ""
+        sb_items = res.get("items") or []
+        applied_f = res.get("filters_applied") or {}
+        tags = _filter_tags_for_hero(applied_f)
+        if sb_items:
+            top = sb_items[0]
+            pretty_top = _pretty_val(top["label"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else top["label"]
+            hero = {
+                "kind": "breakdown",
+                "experiment_count": sum(it["total"] for it in sb_items),
+                "paper_count": None,
+                "axis_label": _AXIS_LABELS.get(axis, axis),
+                "top_bucket": pretty_top,
+                "top_count": top["total"],
+                "stats": [
+                    {
+                        "label": _pretty_val(it["label"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else it["label"],
+                        "value": f"{it['total']} exp",
+                    }
+                    for it in sb_items[:4]
+                ],
+                "tags": tags,
+            }
+            sb_web = db.get_parameter_sunburst(axis, website_both_mode=True, **applied_f).get("items") or sb_items
+            chart = {
+                "type": "bar",
+                "default_view": "pie",
+                "supports_pie": True,
+                "has_sunburst": True,
+                "title": f"Distribution by {_AXIS_LABELS.get(axis, axis)} across Theories",
+                "subtitle": _context_subtitle(applied_f),
+                "axis": axis,
+                "items": [
+                    {
+                        "label": _pretty_val(it["label"]) if axis in ("is_reporting", "type_of_consciousness", "theory_driven") else it["label"],
+                        "raw_value": it["label"],
+                        "experiments": it["total"],
+                        "papers": it["total"],
+                        "percentage": 0.0,
+                        "highlighted": i == 0,
+                    }
+                    for i, it in enumerate(sb_items[:15])
+                ],
+                "sunburst_items": sb_items,
+                "sunburst_website_items": sb_web,
+            }
+
     elif primary.name == "get_study_details" and res.get("doi"):
         exps = res.get("experiments") or []
         hero = {

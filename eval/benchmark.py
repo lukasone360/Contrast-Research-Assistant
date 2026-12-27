@@ -359,10 +359,10 @@ BENCHMARK_CASES: list[BenchmarkCase] = [
     BenchmarkCase(
         case_id="03_p3b_vocab_correction",
         category="retrieval",
-        description="Vocabulary self-correction: user says 'P3b', ConTraSt codes 'P300'",
+        description="Vocabulary self-correction: user says 'P3b', ConTraSt codes 'P300' (is_NCC=True default + non-NCC note)",
         prompts=["How many experiments in ConTraSt have a P3b finding tag?"],
-        check_tool=_tool_find_count(93, required_args={"finding_type": "P300"}),
-        expected_prose_numbers=[93, 88],
+        check_tool=_tool_find_count(75, required_args={"finding_type": "P300"}),
+        expected_prose_numbers=[75, 72],
         check_judgment=_judge_papers_and_experiments,
     ),
     BenchmarkCase(
@@ -632,13 +632,13 @@ BENCHMARK_CASES: list[BenchmarkCase] = [
     BenchmarkCase(
         case_id="25_frequencies_bands",
         category="departments",
-        description="Frequencies department: most studied Hz bands (Alpha, Gamma, Beta, Theta, Delta)",
+        description="Frequencies department: most studied Hz bands (Alpha, Gamma, Beta, Theta, Delta; is_NCC=True default)",
         prompts=["Which neural frequency bands in Hz are most studied in ConTraSt, and what are their typical Hz ranges?"],
         check_tool=lambda ts: (
             bool(_all_ok_calls(ts, "get_frequencies")),
             "get_frequencies()",
         ),
-        expected_prose_numbers=[65, 48],
+        expected_prose_numbers=[61, 42],
         check_judgment=lambda ts, _: (
             "alpha" in ts[0].answer.lower() and "gamma" in ts[0].answer.lower(),
             "named Alpha and Gamma frequency bands",
@@ -695,7 +695,7 @@ def _make_mock_client(case_id: str, snap_date: str) -> MockLLMClient:
         "03_p3b_vocab_correction": [
             LLMResponse(tool_calls=[ToolCall("c1", "find_experiments", {"finding_type": "P3b"})]),
             LLMResponse(tool_calls=[ToolCall("c2", "find_experiments", {"finding_type": "P300"})]),
-            LLMResponse(content=f"As of {snap_date}, ConTraSt codes this finding tag as P300 (not P3b): 93 experiments across 88 papers."),
+            LLMResponse(content=f"As of {snap_date}, ConTraSt codes this finding tag as P300 (not P3b): 75 experiments across 72 papers coded P300 as an NCC (`is_NCC=True`), and 19 experiments (18 papers) also coded P300 as a non-NCC (`is_NCC=False`)."),
         ],
         "04_vocab_cingulate": [
             LLMResponse(tool_calls=[ToolCall("c1", "list_vocabulary", {"category": "atlas_tags", "search": "cingulate"})]),
@@ -789,7 +789,7 @@ def _make_mock_client(case_id: str, snap_date: str) -> MockLLMClient:
         ],
         "25_frequencies_bands": [
             LLMResponse(tool_calls=[ToolCall("c1", "get_frequencies", {"group_by": "finding_type"})]),
-            LLMResponse(content="The most studied frequency bands are Alpha (65 experiments, median 8–12 Hz) and Gamma (48 experiments, median 31–50 Hz), followed by Beta (36), Theta (34), and Delta (31)."),
+            LLMResponse(content="The most studied NCC frequency bands (`is_NCC=True`) are Alpha (61 experiments, median 8–12 Hz; also non-NCC in 5 experiments) and Gamma (42 experiments, median 31–50 Hz; also non-NCC in 11 experiments), followed by Beta (35), Theta (31), and Delta (28)."),
         ],
         "26_world_map_countries": [
             LLMResponse(tool_calls=[ToolCall("c1", "summarize_breakdown", {"group_by": "country"})]),

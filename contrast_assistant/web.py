@@ -32,6 +32,7 @@ _TOOL_STATUS_COPY: dict[str, str] = {
     "summarize_breakdown": "Summarizing parameter distributions…",
     "compare_groups": "Weighing evidence across theories…",
     "compare_theories_by_parameter": "Comparing parameters across all four theories…",
+    "get_parameter_sunburst": "Building parameter × theory sunburst breakdown…",
     "get_trends_over_time": "Tracing publication trends across years…",
     "get_timings": "Measuring neural timing windows in milliseconds…",
     "get_frequencies": "Analyzing neural frequency bands in Hz…",

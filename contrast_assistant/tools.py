@@ -7,95 +7,69 @@ from typing import Any
 
 from .query import ContrastDB, ValidationError
 
+_REPORTING_ENUM = ["report", "no_report", "both"]
+_TOC_ENUM = ["content", "state", "both"]
+_TD_ENUM = ["driven", "mentioning", "post-hoc"]
+_REL_ENUM = ["pro", "challenges"]
+_FF_ENUM = ["Spatial Areas", "Temporal", "Frequency", "Miscellaneous"]
+_ATLAS_SCOPE_ENUM = ["ncc_only", "any_fmri_tag", "text_search"]
+_OPT_REP = {"type": "string", "enum": _REPORTING_ENUM, "description": "Optional; omit unless filtering by reporting."}
+_OPT_TOC = {"type": "string", "enum": _TOC_ENUM, "description": "Optional; omit unless filtering by content/state."}
+_OPT_TD = {"type": "string", "enum": _TD_ENUM, "description": "Optional; omit unless filtering by theory-driven/post-hoc."}
+_OPT_MIN = {"type": "integer", "description": "Optional; omit unless user specifies a minimum count."}
+
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
             "name": "find_experiments",
-            "description": (
-                "Search ConTraSt experiments using validated filters. Returns exact distinct paper_count, "
-                "experiment_count, matching IDs/DOIs, filters_applied, boundary_notes, and a preview list."
-            ),
+            "description": "Search ConTraSt experiments with validated filters; returns distinct paper_count, experiment_count, IDs/DOIs, boundary notes, and preview.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "is_reporting": {
-                        "type": "string",
-                        "enum": ["report", "no_report", "both"],
-                        "description": "Reporting design filter.",
-                    },
+                    "is_reporting": _OPT_REP,
                     "include_both_in_reporting": {
                         "type": "boolean",
-                        "description": "Default false (excludes 'both' from report/no_report to avoid double-counting). Set true only to match the website toggle.",
+                        "description": "Default false (excludes 'both'). Set true only to match website toggle.",
                     },
-                    "type_of_consciousness": {
-                        "type": "string",
-                        "enum": ["content", "state", "both"],
-                    },
-                    "theory_driven": {
-                        "type": "string",
-                        "enum": ["driven", "mentioning", "post-hoc"],
-                    },
-                    "type_of_experiment": {
-                        "type": "string",
-                        "enum": ["Neuroscientific", "Behavioral", "Both"],
-                    },
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
+                    "type_of_experiment": {"type": "string", "enum": ["Neuroscientific", "Behavioral", "Both"]},
                     "theory_interpretation": {
                         "type": "string",
-                        "description": "Theory supported or challenged by the findings: GNW, FOT, IIT, or HOT. ALWAYS use this (NOT driven_by_theory) for questions about supporting ('pro') or challenging ('challenges') a theory.",
+                        "description": "Theory supported/challenged: GNW, FOT, IIT, or HOT (not driven_by_theory).",
                     },
-                    "interpretation_relation": {
-                        "type": "string",
-                        "enum": ["pro", "challenges"],
-                        "description": "Whether the experiment supports ('pro') or challenges ('challenges') theory_interpretation.",
-                    },
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
                     "driven_by_theory": {
                         "type": "string",
-                        "description": "Theory that motivated the study design in advance (GNW, FOT, IIT, or HOT). Do NOT pair with interpretation_relation; use theory_interpretation for support/challenge questions.",
+                        "description": "Pre-study motivating theory (GNW/FOT/IIT/HOT); never pair with interpretation_relation.",
                     },
-                    "technique": {
-                        "type": "string",
-                        "description": "Exact technique name from vocabulary (e.g. fMRI, EEG, MEG, TMS, Intracranial EEG).",
-                    },
-                    "paradigm": {
-                        "type": "string",
-                        "description": "Exact paradigm name from vocabulary.",
-                    },
-                    "paradigm_family": {
-                        "type": "string",
-                        "description": "Parent paradigm family from vocabulary (e.g. Masking, Binocular Rivalry, Oddball).",
-                    },
-                    "task": {"type": "string", "description": "Exact task type from vocabulary."},
-                    "stimulus_modality": {"type": "string", "description": "Stimulus modality (e.g. Visual, Auditory, Tactile)."},
-                    "stimulus_category": {"type": "string", "description": "Exact stimulus category from vocabulary."},
-                    "sample_type": {"type": "string", "description": "Population type (e.g. healthy_adults, patients, non_human)."},
-                    "consciousness_measure": {"type": "string", "description": "Consciousness measure type (e.g. Objective, Subjective, Both, None)."},
-                    "measure_type": {"type": "string", "description": "Neural/analysis measure type (e.g. BOLD, ERP, Decoding, Connectivity)."},
-                    "finding_family": {
-                        "type": "string",
-                        "enum": ["Spatial Areas", "Temporal", "Frequency", "Miscellaneous"],
-                    },
-                    "finding_type": {"type": "string", "description": "Exact FindingTag type from vocabulary (e.g. P300, VAN, Frontal, Gamma)."},
-                    "atlas_tag": {
-                        "type": "string",
-                        "description": "Exact AAL anatomical region tag from vocabulary (e.g. Insula, Precuneus, Precentral).",
-                    },
+                    "technique": {"type": "string"},
+                    "paradigm": {"type": "string"},
+                    "paradigm_family": {"type": "string"},
+                    "task": {"type": "string"},
+                    "stimulus_modality": {"type": "string"},
+                    "stimulus_category": {"type": "string"},
+                    "sample_type": {"type": "string"},
+                    "consciousness_measure": {"type": "string"},
+                    "measure_type": {"type": "string"},
+                    "finding_family": {"type": "string", "enum": _FF_ENUM},
+                    "finding_type": {"type": "string"},
+                    "atlas_tag": {"type": "string", "description": "AAL anatomical region tag (fMRI Spatial Areas)."},
                     "atlas_scope": {
                         "type": "string",
-                        "enum": ["ncc_only", "any_fmri_tag", "text_search"],
-                        "description": "Boundary for atlas_tag matching. Default 'ncc_only' (fMRI Spatial Areas is_NCC=True). Use 'any_fmri_tag' to include non-NCC fMRI tags, or 'text_search' to match mentions in summaries/notes across all techniques.",
+                        "enum": _ATLAS_SCOPE_ENUM,
+                        "description": "Default 'ncc_only' (fMRI is_NCC=True); 'any_fmri_tag'; or 'text_search' across all techniques.",
                     },
-                    "is_ncc": {
-                        "type": "boolean",
-                        "description": "Filter FindingTags by is_NCC (used when atlas_tag is not set).",
-                    },
-                    "year_min": {"type": "integer", "description": "Minimum publication year (inclusive)."},
-                    "year_max": {"type": "integer", "description": "Maximum publication year (inclusive)."},
-                    "journal": {"type": "string", "description": "Exact journal name from vocabulary."},
-                    "country": {"type": "string", "description": "Affiliation country name."},
-                    "author": {"type": "string", "description": "Author name substring (e.g. Mudrik)."},
-                    "text_query": {"type": "string", "description": "Free-text search across title, summary, and notes."},
-                    "limit": {"type": "integer", "description": "Max rows in experiments_preview (positive integer, default 25; omit for default)."},
+                    "is_ncc": {"type": "boolean", "description": "Defaults true for FindingTag filters; false for non-NCC only."},
+                    "include_non_ncc": {"type": "boolean", "description": "Default false; true combines NCC + non-NCC tags."},
+                    "year_min": {"type": "integer"},
+                    "year_max": {"type": "integer"},
+                    "journal": {"type": "string"},
+                    "country": {"type": "string"},
+                    "author": {"type": "string"},
+                    "text_query": {"type": "string"},
+                    "limit": {"type": "integer"},
                 },
                 "additionalProperties": False,
             },
@@ -105,12 +79,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_experiment_details",
-            "description": "Fetch the full coded record for a single experiment by numeric experiment_id, including all notes and FindingTags.",
+            "description": "Fetch full coded record for one experiment_id (notes + FindingTags).",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "experiment_id": {"type": "integer", "description": "ConTraSt experiment ID."}
-                },
+                "properties": {"experiment_id": {"type": "integer"}},
                 "required": ["experiment_id"],
                 "additionalProperties": False,
             },
@@ -120,12 +92,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_study_details",
-            "description": "Fetch study bibliographic metadata and all experiments belonging to a paper DOI.",
+            "description": "Fetch study bibliographic metadata and all experiments for a paper DOI.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "doi": {"type": "string", "description": "Paper DOI (e.g. 10.1371/journal.pbio.0030265)."}
-                },
+                "properties": {"doi": {"type": "string"}},
                 "required": ["doi"],
                 "additionalProperties": False,
             },
@@ -135,36 +105,40 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "summarize_breakdown",
-            "description": "Group matching experiments by an axis (trends over years, reporting, techniques, theories, paradigm families, atlas tags, journals, etc.) returning distinct paper and experiment counts per bucket.",
+            "description": "Group matching experiments by an axis with distinct paper/experiment counts. Set split_by_interpretation=true for pro vs challenges per bucket (Parameter Distribution Bar).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "group_by": {
-                        "type": "string",
-                        "enum": list(ContrastDB.GROUP_BY_FIELDS),
-                        "description": "Dimension to group by.",
-                    },
-                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "include_both_in_reporting": {
+                    "group_by": {"type": "string", "enum": list(ContrastDB.GROUP_BY_FIELDS)},
+                    "split_by_interpretation": {
                         "type": "boolean",
-                        "description": "Only applies when is_reporting filter is set; for combined report/no_report website counts use find_experiments(is_reporting=..., include_both_in_reporting=True).",
+                        "description": "True splits each bucket into pro vs challenges side-by-side.",
                     },
-                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
-                    "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
+                    "is_reporting": _OPT_REP,
+                    "include_both_in_reporting": {"type": "boolean"},
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
                     "theory_interpretation": {"type": "string"},
-                    "interpretation_relation": {"type": "string", "enum": ["pro", "challenges"]},
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
                     "technique": {"type": "string"},
                     "paradigm_family": {"type": "string"},
+                    "task": {"type": "string"},
+                    "stimulus_modality": {"type": "string"},
+                    "stimulus_category": {"type": "string"},
+                    "sample_type": {"type": "string"},
+                    "consciousness_measure": {"type": "string"},
+                    "measure_type": {"type": "string"},
+                    "finding_family": {"type": "string", "enum": _FF_ENUM},
+                    "finding_type": {"type": "string"},
+                    "is_ncc": {"type": "boolean"},
+                    "include_non_ncc": {"type": "boolean"},
                     "atlas_tag": {"type": "string"},
-                    "atlas_scope": {"type": "string", "enum": ["ncc_only", "any_fmri_tag", "text_search"]},
+                    "atlas_scope": {"type": "string", "enum": _ATLAS_SCOPE_ENUM},
                     "year_min": {"type": "integer"},
                     "year_max": {"type": "integer"},
-                    "limit": {"type": "integer", "description": "Max buckets returned (positive integer, default 50; omit for default)."},
-                    "chart_style": {
-                        "type": "string",
-                        "enum": ["bar", "pie"],
-                        "description": "Visual preference hint: set 'pie' when the user asks for a pie chart, percentages, or proportional shares.",
-                    },
+                    "min_experiments": _OPT_MIN,
+                    "limit": {"type": "integer"},
+                    "chart_style": {"type": "string", "enum": ["bar", "pie"]},
                 },
                 "required": ["group_by"],
                 "additionalProperties": False,
@@ -175,24 +149,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "compare_groups",
-            "description": "Compare groups side-by-side under shared filters (e.g. 'theory_interpretation' for pro vs challenges per theory, or 'is_reporting' for report vs no_report vs both).",
+            "description": "Compare groups side-by-side (use compare_by='theory_interpretation' for 4-theory pro vs challenges overview).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "compare_by": {
-                        "type": "string",
-                        "enum": list(ContrastDB.GROUP_BY_FIELDS),
-                        "description": "Axis to compare across.",
-                    },
-                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
-                    "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
+                    "compare_by": {"type": "string", "enum": list(ContrastDB.GROUP_BY_FIELDS)},
+                    "split_by_interpretation": {"type": "boolean"},
+                    "is_reporting": _OPT_REP,
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
+                    "theory_interpretation": {"type": "string"},
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
                     "technique": {"type": "string"},
                     "paradigm_family": {"type": "string"},
+                    "task": {"type": "string"},
+                    "stimulus_modality": {"type": "string"},
+                    "stimulus_category": {"type": "string"},
+                    "finding_family": {"type": "string", "enum": _FF_ENUM},
+                    "finding_type": {"type": "string"},
                     "atlas_tag": {"type": "string"},
-                    "atlas_scope": {"type": "string", "enum": ["ncc_only", "any_fmri_tag", "text_search"]},
+                    "atlas_scope": {"type": "string", "enum": _ATLAS_SCOPE_ENUM},
                     "year_min": {"type": "integer"},
                     "year_max": {"type": "integer"},
+                    "min_experiments": _OPT_MIN,
+                    "limit": {"type": "integer"},
                 },
                 "required": ["compare_by"],
                 "additionalProperties": False,
@@ -203,31 +183,45 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "compare_theories_by_parameter",
-            "description": (
-                "Cross-tabulate a parameter (e.g. technique, is_reporting, type_of_consciousness, theory_driven, "
-                "paradigm_family, stimulus_category, journal, country, atlas_tag) side-by-side across all four consciousness "
-                "theories (GNW, FOT, IIT, HOT), returning counts and percentages within each theory (ConTraSt 'Theories Comparison')."
-            ),
+            "description": "Cross-tabulate a parameter across GNW, FOT, IIT, and HOT with counts and percentages (Theories Comparison).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "parameter": {"type": "string", "enum": list(ContrastDB.THEORY_COMPARE_PARAMETERS)},
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
+                    "technique": {"type": "string"},
+                    "is_reporting": _OPT_REP,
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
+                    "year_min": {"type": "integer"},
+                    "year_max": {"type": "integer"},
+                    "min_experiments": _OPT_MIN,
+                    "limit": {"type": "integer"},
+                },
+                "required": ["parameter"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_parameter_sunburst",
+            "description": "Two-ring Parameter Distribution Pie sunburst: inner=parameter, outer=theory combinations (GWT/FOT/IIT/HOT).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "parameter": {
                         "type": "string",
-                        "enum": list(ContrastDB.THEORY_COMPARE_PARAMETERS),
-                        "description": "Parameter to compare across GNW, FOT, IIT, and HOT.",
+                        "enum": [f for f in ContrastDB.GROUP_BY_FIELDS if f not in ("year", "theory_interpretation")],
                     },
-                    "interpretation_relation": {
-                        "type": "string",
-                        "enum": ["pro", "challenges"],
-                        "description": "Default 'pro' (experiments supporting each theory). Use 'challenges' for challenging experiments.",
-                    },
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
+                    "is_reporting": _OPT_REP,
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
                     "technique": {"type": "string"},
-                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
-                    "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
-                    "year_min": {"type": "integer"},
-                    "year_max": {"type": "integer"},
-                    "limit": {"type": "integer", "description": "Max top categories to compare (default 8)."},
+                    "min_experiments": _OPT_MIN,
+                    "limit": {"type": "integer"},
                 },
                 "required": ["parameter"],
                 "additionalProperties": False,
@@ -238,37 +232,23 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_trends_over_time",
-            "description": (
-                "Analyze annual and cumulative publication trends across years, optionally split into multiple series "
-                "(by theory_interpretation, theory_driven, is_reporting, type_of_consciousness, technique, or overall). "
-                "Use for 'Trends Over Time' and 'Theory-Driven Over Time' questions."
-            ),
+            "description": "Annual or cumulative publication trends across years split by series_by (Trends Over Time / Theory-Driven Over Time).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "series_by": {
-                        "type": "string",
-                        "enum": list(ContrastDB.TREND_SERIES_BY),
-                        "description": "How to split trend lines over years (default 'theory_interpretation'). Use 'theory_driven' for theory-driven vs post-hoc trends.",
-                    },
-                    "cumulative": {
-                        "type": "boolean",
-                        "description": "Default false (annual counts). Set true if user asks for cumulative growth over time.",
-                    },
-                    "interpretation_relation": {
-                        "type": "string",
-                        "enum": ["pro", "challenges"],
-                        "description": "Used when series_by='theory_interpretation' (default 'pro').",
-                    },
+                    "series_by": {"type": "string", "enum": list(ContrastDB.TREND_SERIES_BY)},
+                    "cumulative": {"type": "boolean", "description": "Default false (annual); true for cumulative growth."},
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
                     "technique": {"type": "string"},
-                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
-                    "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
+                    "is_reporting": _OPT_REP,
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
                     "theory_interpretation": {"type": "string"},
                     "paradigm_family": {"type": "string"},
                     "year_min": {"type": "integer"},
                     "year_max": {"type": "integer"},
-                    "top_n": {"type": "integer", "description": "Max trend lines returned (default 6)."},
+                    "min_experiments": _OPT_MIN,
+                    "top_n": {"type": "integer"},
                 },
                 "additionalProperties": False,
             },
@@ -278,27 +258,23 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_timings",
-            "description": (
-                "Analyze Temporal FindingTag onset-offset timing intervals in milliseconds (e.g. VAN, P300, N2pc, Recurrent Processing) "
-                "grouped by finding_type, theory_interpretation, is_ncc, technique, or is_reporting (ConTraSt 'Timings' department)."
-            ),
+            "description": "Temporal FindingTag onset-offset intervals in ms (P300, VAN, N1, N170, N2pc, P1, CNV, Early/Late/Prestimulus Components). Defaults is_ncc=true.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "group_by": {
-                        "type": "string",
-                        "enum": list(ContrastDB.SIGNAL_GROUP_BY),
-                        "description": "Dimension to group timing windows by (default 'finding_type'). Use 'theory_interpretation' to compare NCC timing across theories.",
-                    },
-                    "finding_type": {"type": "string", "description": "Filter to a specific Temporal tag (e.g. P300, VAN, N1, P1, N2pc)."},
-                    "theory_interpretation": {"type": "string", "description": "Theory code: GNW, FOT, IIT, or HOT."},
-                    "interpretation_relation": {"type": "string", "enum": ["pro", "challenges"]},
+                    "group_by": {"type": "string", "enum": list(ContrastDB.SIGNAL_GROUP_BY)},
+                    "finding_type": {"type": "string"},
+                    "finding_types": {"type": "array", "items": {"type": "string"}},
+                    "theory_interpretation": {"type": "string"},
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
                     "technique": {"type": "string"},
-                    "is_ncc": {"type": "boolean", "description": "True for NCC-only temporal findings, False for non-NCC."},
-                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
-                    "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
-                    "limit": {"type": "integer", "description": "Max groups returned (default 12)."},
+                    "techniques": {"type": "array", "items": {"type": "string"}},
+                    "is_ncc": {"type": "boolean"},
+                    "include_non_ncc": {"type": "boolean"},
+                    "is_reporting": _OPT_REP,
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
+                    "limit": {"type": "integer"},
                 },
                 "additionalProperties": False,
             },
@@ -308,27 +284,23 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_frequencies",
-            "description": (
-                "Analyze Frequency FindingTag Hz bands (Alpha, Beta, Gamma, Theta, Delta) "
-                "grouped by finding_type, theory_interpretation, is_ncc, technique, or is_reporting (ConTraSt 'Frequencies' department)."
-            ),
+            "description": "Frequency FindingTag Hz bands (Alpha, Beta, Gamma, Theta, Delta). Always use for frequency questions. Defaults is_ncc=true.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "group_by": {
-                        "type": "string",
-                        "enum": list(ContrastDB.SIGNAL_GROUP_BY),
-                        "description": "Dimension to group frequency bands by (default 'finding_type').",
-                    },
-                    "finding_type": {"type": "string", "description": "Filter to a specific frequency band (Alpha, Beta, Gamma, Theta, Delta)."},
-                    "theory_interpretation": {"type": "string", "description": "Theory code: GNW, FOT, IIT, or HOT."},
-                    "interpretation_relation": {"type": "string", "enum": ["pro", "challenges"]},
+                    "group_by": {"type": "string", "enum": list(ContrastDB.SIGNAL_GROUP_BY)},
+                    "finding_type": {"type": "string"},
+                    "finding_types": {"type": "array", "items": {"type": "string"}},
+                    "theory_interpretation": {"type": "string"},
+                    "interpretation_relation": {"type": "string", "enum": _REL_ENUM},
                     "technique": {"type": "string"},
-                    "is_ncc": {"type": "boolean", "description": "True for NCC-only frequency findings, False for non-NCC."},
-                    "is_reporting": {"type": "string", "enum": ["report", "no_report", "both"]},
-                    "type_of_consciousness": {"type": "string", "enum": ["content", "state", "both"]},
-                    "theory_driven": {"type": "string", "enum": ["driven", "mentioning", "post-hoc"]},
-                    "limit": {"type": "integer", "description": "Max groups returned (default 12)."},
+                    "techniques": {"type": "array", "items": {"type": "string"}},
+                    "is_ncc": {"type": "boolean"},
+                    "include_non_ncc": {"type": "boolean"},
+                    "is_reporting": _OPT_REP,
+                    "type_of_consciousness": _OPT_TOC,
+                    "theory_driven": _OPT_TD,
+                    "limit": {"type": "integer"},
                 },
                 "additionalProperties": False,
             },
@@ -338,16 +310,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_vocabulary",
-            "description": "Look up exact allowed controlled-vocabulary values for a field before querying.",
+            "description": "Look up exact controlled-vocabulary values for a category (atlas_tags, techniques, paradigm_families, finding_types, tasks, measures, journals, etc.).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "category": {
-                        "type": "string",
-                        "description": "Vocabulary category (e.g. atlas_tags, techniques, paradigm_families, paradigms, finding_types, finding_families, measures, tasks, stimuli_categories, populations, journals).",
-                    },
-                    "search": {"type": "string", "description": "Optional substring filter."},
-                    "limit": {"type": "integer", "description": "Max items returned (default 100)."},
+                    "category": {"type": "string"},
+                    "search": {"type": "string"},
+                    "limit": {"type": "integer"},
                 },
                 "required": ["category"],
                 "additionalProperties": False,
@@ -358,12 +327,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_excluded_studies",
-            "description": "List studies recorded in ConTraSt's excluded_studies endpoint and their exclusion reasons.",
+            "description": "List ConTraSt excluded studies and exclusion reasons.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "search": {"type": "string", "description": "Optional substring filter on title, DOI, or exclusion reason."}
-                },
+                "properties": {"search": {"type": "string"}},
                 "additionalProperties": False,
             },
         },
@@ -383,6 +350,7 @@ class ToolDispatcher:
             "summarize_breakdown": self.db.summarize_breakdown,
             "compare_groups": self.db.compare_groups,
             "compare_theories_by_parameter": self.db.compare_theories_by_parameter,
+            "get_parameter_sunburst": self.db.get_parameter_sunburst,
             "get_trends_over_time": self.db.get_trends_over_time,
             "get_timings": self.db.get_timings,
             "get_frequencies": self.db.get_frequencies,
